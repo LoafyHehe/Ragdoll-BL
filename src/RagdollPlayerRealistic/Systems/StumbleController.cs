@@ -4,9 +4,10 @@ using UnityEngine;
 namespace RagdollPlayerRealistic;
 
 /// <summary>
-/// Drives the 2-second backward stumble before a normal ragdoll fall.
-/// Leaves ball locomotion active during the stumble so the player can still move
-/// and steer while Bonelab's procedural walking legs react and try to catch balance.
+/// Drives a real, unmistakable 2-second backward stumble before a normal ragdoll fall.
+/// Pushes rbFeet (Bonelab's locomotion ball) directly with VelocityChange impulses so
+/// procedural walking legs actually step backward trying to catch balance while the
+/// player can still steer and fight back during the stumble.
 /// </summary>
 public static class StumbleController
 {
@@ -15,9 +16,9 @@ public static class StumbleController
 
     private static float _elapsed;
     private static float _duration = 2.0f;
-    private static float _stepPhase;
-    private static float _nextLateralFlip;
+    private static float _nextStepImpulseTime;
     private static float _lateralSign = 1f;
+    private static bool _legsBuckled;
     private static Vector3 _stumbleDir = Vector3.back;
     private static RigManager _targetRig;
 
@@ -27,21 +28,29 @@ public static class StumbleController
             return;
 
         _targetRig = rig;
-        _duration = Mathf.Max(0.4f, duration);
+        _duration = Mathf.Max(0.5f, duration);
         _elapsed = 0f;
-        _stepPhase = 0f;
+        _nextStepImpulseTime = 0f;
         _lateralSign = Random.value > 0.5f ? 1f : -1f;
-        _nextLateralFlip = 0.42f;
+        _legsBuckled = false;
         IsBriefLegStumble = false;
         IsStumbling = true;
 
-        Transform pelvis = rig.physicsRig.m_pelvis != null ? rig.physicsRig.m_pelvis.transform : rig.transform;
-        Transform head = rig.physicsRig.m_head != null ? rig.physicsRig.m_head.transform : pelvis;
+        PhysicsRig physRig = rig.physicsRig;
+        Transform pelvis = physRig.m_pelvis != null ? physRig.m_pelvis.transform : rig.transform;
+        Transform head = physRig.m_head != null ? physRig.m_head.transform : pelvis;
         Vector3 forward = Vector3.ProjectOnPlane(head.forward, Vector3.up);
         if (forward.sqrMagnitude < 0.001f)
             forward = Vector3.ProjectOnPlane(pelvis.forward, Vector3.up);
 
         _stumbleDir = forward.sqrMagnitude > 0.001f ? -forward.normalized : Vector3.back;
+
+        // Immediate initial jolt so the player immediately feels themselves knocked off balance
+        Rigidbody pelvisRb = pelvis.GetComponent<Rigidbody>();
+        if (physRig.rbFeet != null)
+            physRig.rbFeet.AddForce(_stumbleDir * 2.4f, ForceMode.VelocityChange);
+        if (pelvisRb != null)
+            pelvisRb.AddForce(_stumbleDir * 2.6f, ForceMode.VelocityChange);
     }
 
     public static void BeginBriefLegStumble(RigManager rig, Vector3 pushDir, float duration)
@@ -50,22 +59,30 @@ public static class StumbleController
             return;
 
         _targetRig = rig;
-        _duration = Mathf.Max(0.55f, duration);
+        _duration = Mathf.Max(0.65f, duration);
         _elapsed = 0f;
-        _stepPhase = 0f;
+        _nextStepImpulseTime = 0f;
         _lateralSign = Random.value > 0.5f ? 1f : -1f;
-        _nextLateralFlip = 0.30f;
+        _legsBuckled = true;
         IsBriefLegStumble = true;
         IsStumbling = true;
 
         Vector3 flat = Vector3.ProjectOnPlane(pushDir, Vector3.up);
-        _stumbleDir = flat.sqrMagnitude > 0.01f ? flat.normalized : -rig.physicsRig.m_pelvis.transform.forward;
-
-        // Briefly cut leg drive while leaving hands and steering usable
         PhysicsRig physRig = rig.physicsRig;
+        _stumbleDir = flat.sqrMagnitude > 0.01f
+            ? flat.normalized
+            : (physRig.m_pelvis != null ? -physRig.m_pelvis.transform.forward : Vector3.back);
+
+        // Cut leg stiffness immediately so both-legs injury causes a real trip/fall
         physRig.PhysicalLegs();
         physRig.legLf?.ShutdownLimb();
         physRig.legRt?.ShutdownLimb();
+
+        Rigidbody pelvisRb = physRig.m_pelvis != null ? physRig.m_pelvis.GetComponent<Rigidbody>() : null;
+        if (physRig.rbFeet != null)
+            physRig.rbFeet.AddForce(_stumbleDir * 2.8f + Vector3.down * 1.4f, ForceMode.VelocityChange);
+        if (pelvisRb != null)
+            pelvisRb.AddForce(_stumbleDir * 2.6f + Vector3.down * 2.8f, ForceMode.VelocityChange);
     }
 
     public static void Cancel()
@@ -73,6 +90,7 @@ public static class StumbleController
         IsStumbling = false;
         IsBriefLegStumble = false;
         _elapsed = 0f;
+        _legsBuckled = false;
         _targetRig = null;
     }
 
@@ -93,93 +111,103 @@ public static class StumbleController
 
         if (IsBriefLegStumble)
         {
-            UpdateBriefLegStumble(physRig, bodies, progress, fdt);
+            UpdateBriefLegStumble(physRig, bodies, progress);
             return;
         }
 
-        // Smoothly steer the backward stumble axis with the player's current facing
-        Transform pelvis = physRig.m_pelvis?.transform;
-        Transform head = physRig.m_head?.transform;
+        Transform pelvis = physRig.m_pelvis != null ? physRig.m_pelvis.transform : null;
+        Transform head = physRig.m_head != null ? physRig.m_head.transform : null;
         if (pelvis == null)
         {
             Cancel();
             return;
         }
 
+        // Gently follow player's facing direction while keeping ball locomotion active so they can steer!
         Vector3 curBack = -Vector3.ProjectOnPlane(head != null ? head.forward : pelvis.forward, Vector3.up);
         if (curBack.sqrMagnitude > 0.01f)
-        {
-            _stumbleDir = Vector3.Slerp(_stumbleDir, curBack.normalized, fdt * 1.4f).normalized;
-        }
+            _stumbleDir = Vector3.Slerp(_stumbleDir, curBack.normalized, fdt * 1.6f).normalized;
 
         Vector3 rightAxis = Vector3.Cross(Vector3.up, _stumbleDir).normalized;
 
-        if (_elapsed >= _nextLateralFlip)
-        {
-            _lateralSign = -_lateralSign;
-            _nextLateralFlip = _elapsed + Random.Range(0.32f, 0.52f);
-        }
-
-        // Rhythmically pulse backward steps so Bonelab's procedural walking rig reacts naturally
-        _stepPhase += fdt * Mathf.Lerp(5.8f, 8.6f, progress);
-        float stepWave = Mathf.Sin(_stepPhase);
-        float stepBurst = Mathf.Max(0f, stepWave);
-
-        // Keep ball locomotion alive during the 2-second stumble so player can still move around!
         Rigidbody pelvisRb = bodies.PelvisRb;
         Rigidbody chestRb = bodies.ChestRb;
+        Rigidbody headRb = bodies.HeadRb;
         Rigidbody feetRb = physRig.rbFeet;
         Rigidbody kneeRb = physRig.rbKnee;
 
-        // Progressive backward lean + unsteady drift
-        float leanAccel = Mathf.Lerp(2.2f, 9.5f, progress * progress);
-        Vector3 backForce = _stumbleDir * (leanAccel + stepBurst * 3.8f);
-        Vector3 lateralForce = rightAxis * (_lateralSign * Mathf.Lerp(1.0f, 3.2f, progress) * Mathf.Cos(_stepPhase * 0.7f));
-        Vector3 downwardDip = Vector3.down * (Mathf.Lerp(0.8f, 5.2f, progress) * stepBurst);
+        // Rhythmic VelocityChange stumble beats overpower Bonelab's upright PD springs
+        if (_elapsed >= _nextStepImpulseTime)
+        {
+            _lateralSign = -_lateralSign;
+            _nextStepImpulseTime = _elapsed + Mathf.Lerp(0.38f, 0.28f, progress);
+
+            float beatStrength = Mathf.Lerp(1.85f, 3.65f, progress);
+            Vector3 lat = rightAxis * (_lateralSign * Mathf.Lerp(0.55f, 1.35f, progress));
+            Vector3 footKick = _stumbleDir * (beatStrength * 0.95f) + lat * 0.7f;
+            Vector3 upperKick = _stumbleDir * (beatStrength * 1.15f) + lat * 0.45f + Vector3.down * Mathf.Lerp(0.25f, 1.3f, progress);
+
+            if (feetRb != null)
+                feetRb.AddForce(footKick, ForceMode.VelocityChange);
+
+            if (kneeRb != null)
+                kneeRb.AddForce(footKick * 0.75f + Vector3.down * (progress * 1.1f), ForceMode.VelocityChange);
+
+            if (pelvisRb != null)
+            {
+                pelvisRb.AddForce(upperKick * 0.85f, ForceMode.VelocityChange);
+                pelvisRb.angularVelocity += rightAxis * Mathf.Lerp(1.6f, 4.8f, progress);
+            }
+
+            if (chestRb != null && chestRb != pelvisRb)
+            {
+                chestRb.AddForce(upperKick * 1.15f, ForceMode.VelocityChange);
+                chestRb.angularVelocity += rightAxis * Mathf.Lerp(2.2f, 5.8f, progress);
+            }
+        }
+
+        // Continuous progressive lean-back over the full 2 seconds
+        float leanPush = Mathf.Lerp(1.8f, 9.2f, progress * progress) * fdt;
+        Vector3 continuousBack = _stumbleDir * leanPush;
 
         if (pelvisRb != null)
         {
-            pelvisRb.AddForce(backForce * 0.85f + lateralForce + downwardDip, ForceMode.Acceleration);
-            // Gradually tilt pelvis backward (realistic leaning back)
-            pelvisRb.AddTorque(rightAxis * Mathf.Lerp(1.8f, 11.5f, progress * progress), ForceMode.Acceleration);
+            pelvisRb.AddForce(continuousBack * 0.9f + Vector3.down * (progress * 2.8f * fdt), ForceMode.VelocityChange);
+            pelvisRb.angularVelocity += rightAxis * (Mathf.Lerp(2.0f, 9.5f, progress * progress) * fdt);
         }
 
         if (chestRb != null && chestRb != pelvisRb)
         {
-            // Upper torso lags and leans further backward than the feet
-            chestRb.AddForce(_stumbleDir * (leanAccel * 1.25f) + lateralForce * 0.7f, ForceMode.Acceleration);
-            chestRb.AddTorque(rightAxis * Mathf.Lerp(2.5f, 13.0f, progress * progress), ForceMode.Acceleration);
+            chestRb.AddForce(continuousBack * 1.2f, ForceMode.VelocityChange);
+            chestRb.angularVelocity += rightAxis * (Mathf.Lerp(2.5f, 11.0f, progress * progress) * fdt);
         }
 
-        if (head != null && bodies.HeadRb != null)
+        if (headRb != null)
         {
-            bodies.HeadRb.AddForce(_stumbleDir * Mathf.Lerp(1.5f, 6.0f, progress), ForceMode.Acceleration);
+            headRb.AddForce(continuousBack * 0.85f, ForceMode.VelocityChange);
         }
 
-        // Subtle counter-step pulses on rbFeet / rbKnee so procedural legs shuffle backward under the body
-        if (feetRb != null)
+        // Buckle knees slightly before the end so the player drops naturally into the fall
+        if (!_legsBuckled && progress >= 0.76f)
         {
-            feetRb.AddForce(_stumbleDir * (2.6f + stepBurst * 4.5f) - lateralForce * 0.35f, ForceMode.Acceleration);
+            _legsBuckled = true;
+            physRig.PhysicalLegs();
+            physRig.legLf?.ShutdownLimb();
+            physRig.legRt?.ShutdownLimb();
         }
 
-        if (kneeRb != null)
-        {
-            kneeRb.AddForce(_stumbleDir * (1.8f + stepBurst * 3.2f) + Vector3.down * (stepBurst * 2.0f), ForceMode.Acceleration);
-        }
-
-        // Phase 2: After ~2 seconds of leaning back and stumbling, actually fall over!
+        // Final transition into ragdoll fall with real backward momentum
         if (_elapsed >= _duration)
         {
             FinishFallOver(_targetRig, bodies, rightAxis);
         }
     }
 
-    private static void UpdateBriefLegStumble(PhysicsRig physRig, RigBodyCache bodies, float progress, float fdt)
+    private static void UpdateBriefLegStumble(PhysicsRig physRig, RigBodyCache bodies, float progress)
     {
-        if (bodies.PelvisRb != null)
+        if (progress < 0.6f && bodies.PelvisRb != null)
         {
-            Vector3 slump = (_stumbleDir * (1f - progress) * 4.5f) + Vector3.down * 3.2f;
-            bodies.PelvisRb.AddForce(slump, ForceMode.Acceleration);
+            bodies.PelvisRb.AddForce(Vector3.down * 0.14f, ForceMode.VelocityChange);
         }
 
         if (progress >= 1.0f)
@@ -188,7 +216,6 @@ public static class StumbleController
             Cancel();
             if (rig != null && rig.physicsRig != null && !InjuryController.IsHeadshotDown)
             {
-                // Recover legs back to walking state so the player keeps limping forward
                 rig.physicsRig.UnRagdollRig();
                 rig.physicsRig.KinematicLegs();
             }
@@ -220,15 +247,14 @@ public static class StumbleController
             physRig.legRt?.ShutdownLimb();
         }
 
-        // Gentle backward follow-through so the fall completes smoothly instead of snapping straight down
         if (bodies.PelvisRb != null)
         {
-            bodies.PelvisRb.AddForce(finalBack * 1.9f + Vector3.down * 1.5f, ForceMode.VelocityChange);
-            bodies.PelvisRb.AddTorque(rightAxis * 4.5f, ForceMode.Acceleration);
+            bodies.PelvisRb.AddForce(finalBack * 2.8f + Vector3.down * 1.8f, ForceMode.VelocityChange);
+            bodies.PelvisRb.angularVelocity += rightAxis * 3.8f;
         }
         if (bodies.ChestRb != null && bodies.ChestRb != bodies.PelvisRb)
         {
-            bodies.ChestRb.AddForce(finalBack * 2.2f, ForceMode.VelocityChange);
+            bodies.ChestRb.AddForce(finalBack * 3.2f, ForceMode.VelocityChange);
         }
     }
 }

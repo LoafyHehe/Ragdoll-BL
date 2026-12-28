@@ -133,10 +133,10 @@ public static class InjuryController
     private static float _nextBothLegStumbleTime;
     private static float _legHealTimer;
 
-    // Tunable PD spring gains for realistic hand clutching & headshot curling
-    private const float ClutchSpring = 240f;
-    private const float ClutchDamper = 22f;
-    private const float MaxHandForce = 2600f;
+    // Strong PD spring gains so hands lock unmistakably over the wound & curl tight on headshot
+    private const float ClutchSpring = 380f;
+    private const float ClutchDamper = 28f;
+    private const float MaxHandForce = 4400f;
 
     public static void ResetAll(RigBodyCache bodies)
     {
@@ -287,31 +287,45 @@ public static class InjuryController
     private static void ApplyLegJolt(RigBodyCache bodies, PhysicsRig physRig, Vector3 dir, float sideSign, float strength)
     {
         Vector3 flatDir = Vector3.ProjectOnPlane(dir, Vector3.up).normalized;
+        if (physRig.rbFeet != null)
+            physRig.rbFeet.AddForce(flatDir * (2.1f * strength), ForceMode.VelocityChange);
+
         if (bodies.PelvisRb != null)
         {
-            bodies.PelvisRb.AddForce(flatDir * (1.8f * strength) + Vector3.down * (2.6f * strength), ForceMode.VelocityChange);
-            bodies.PelvisRb.AddTorque(physRig.m_pelvis.transform.forward * (-sideSign * 5.0f * strength), ForceMode.Acceleration);
+            bodies.PelvisRb.AddForce(flatDir * (2.2f * strength) + Vector3.down * (3.0f * strength), ForceMode.VelocityChange);
+            bodies.PelvisRb.angularVelocity += physRig.m_pelvis.transform.forward * (-sideSign * 2.8f * strength);
         }
     }
 
     private static void TriggerChestShot(PhysicsRig physRig, RigBodyCache bodies, Vector3 hitPoint, Vector3 dir, float strength)
     {
-        // 1. Crisp directional pushback along bullet direction
+        // 1. Crisp directional pushback across locomotion ball, pelvis, and chest
         Vector3 knockDir = Vector3.ProjectOnPlane(dir, Vector3.up);
         if (knockDir.sqrMagnitude < 0.01f)
             knockDir = -physRig.m_pelvis.transform.forward;
-        knockDir = (knockDir.normalized + Vector3.up * 0.14f).normalized;
+        knockDir = (knockDir.normalized + Vector3.up * 0.12f).normalized;
 
-        if (bodies.PelvisRb != null)
-            bodies.PelvisRb.AddForce(knockDir * (4.6f * strength), ForceMode.VelocityChange);
-
-        if (bodies.ChestRb != null && bodies.ChestRb != bodies.PelvisRb)
-            bodies.ChestRb.AddForce(knockDir * (5.6f * strength), ForceMode.VelocityChange);
+        Vector3 rightAxis = Vector3.Cross(Vector3.up, knockDir).normalized;
 
         if (physRig.rbFeet != null)
-            physRig.rbFeet.AddForce(knockDir * (1.8f * strength), ForceMode.VelocityChange);
+            physRig.rbFeet.AddForce(knockDir * (3.8f * strength), ForceMode.VelocityChange);
 
-        // 2. Store the exact wound position relative to the torso frame so arms stay glued over it
+        if (physRig.rbKnee != null)
+            physRig.rbKnee.AddForce(knockDir * (3.2f * strength), ForceMode.VelocityChange);
+
+        if (bodies.PelvisRb != null)
+        {
+            bodies.PelvisRb.AddForce(knockDir * (5.8f * strength), ForceMode.VelocityChange);
+            bodies.PelvisRb.angularVelocity += rightAxis * (2.6f * strength);
+        }
+
+        if (bodies.ChestRb != null && bodies.ChestRb != bodies.PelvisRb)
+        {
+            bodies.ChestRb.AddForce(knockDir * (6.8f * strength), ForceMode.VelocityChange);
+            bodies.ChestRb.angularVelocity += rightAxis * (3.4f * strength);
+        }
+
+        // 2. Store exact wound offset relative to the torso frame so hands stay clamped over it
         _chestWoundFrame = physRig.m_pelvis != null ? physRig.m_pelvis.transform : physRig.transform;
         Vector3 clampedWound = hitPoint;
         if (physRig.m_head != null && physRig.m_pelvis != null)
@@ -391,8 +405,8 @@ public static class InjuryController
         Vector3 right = _chestWoundFrame.right;
 
         // Slight left/right offset so hands cup side-by-side over the wound without fighting colliders
-        Vector3 leftTarget = woundWorld - right * 0.055f;
-        Vector3 rightTarget = woundWorld + right * 0.055f;
+        Vector3 leftTarget = woundWorld - right * 0.05f;
+        Vector3 rightTarget = woundWorld + right * 0.05f;
 
         Vector3 refVel = bodies.ChestRb != null ? bodies.ChestRb.velocity : Vector3.zero;
         ApplyHandPull(bodies.LeftHandRb, leftTarget, refVel, ClutchSpring, ClutchDamper);
@@ -416,7 +430,7 @@ public static class InjuryController
         Vector3 right = pelvis.right;
 
         // Classic post-headshot curling / decorticate posture: forearms folded tight up to chest
-        float curlStrength = _headshotCurlTimer > 0f ? 210f : 115f;
+        float curlStrength = _headshotCurlTimer > 0f ? 240f : 125f;
         Vector3 leftCurl = chestCenter - right * 0.13f + fwd * 0.16f + pelvis.up * 0.04f;
         Vector3 rightCurl = chestCenter + right * 0.13f + fwd * 0.16f + pelvis.up * 0.04f;
 
@@ -438,40 +452,58 @@ public static class InjuryController
 
     private static void UpdateLegLimp(RigManager rig, PhysicsRig physRig, RigBodyCache bodies, float fdt)
     {
+        Rigidbody feetRb = physRig.rbFeet;
         Rigidbody pelvisRb = bodies.PelvisRb;
-        if (pelvisRb == null)
+        if (pelvisRb == null && feetRb == null)
             return;
 
-        Vector3 flatVel = Vector3.ProjectOnPlane(pelvisRb.velocity, Vector3.up);
+        // Measure and damp rbFeet directly — damping only pelvisRb gets overwritten by ballLoco!
+        Rigidbody locoRb = feetRb != null ? feetRb : pelvisRb;
+        Vector3 vel = locoRb.velocity;
+        Vector3 flatVel = Vector3.ProjectOnPlane(vel, Vector3.up);
         float speed = flatVel.magnitude;
 
-        if (speed < 0.25f)
+        if (speed < 0.22f)
             return;
 
-        // Limp drag: one leg slows movement noticeably; both legs make walking very difficult
-        float maxSpeedFactor = BothLegsInjured ? 0.36f : 0.66f;
-        float dragStrength = BothLegsInjured ? 4.4f : 2.2f;
-        Vector3 dragForce = -flatVel * dragStrength * (1f - maxSpeedFactor);
-        pelvisRb.AddForce(dragForce, ForceMode.Acceleration);
-
-        // Asymmetric limp cadence wobble
-        _limpPhase += fdt * (BothLegsInjured ? 4.4f : 5.4f);
-        float wobble = Mathf.Sin(_limpPhase);
-        float hurtSide = (RightLegWounds > LeftLegWounds) ? 1f : (LeftLegWounds > RightLegWounds ? -1f : wobble);
-        float tiltAmt = BothLegsInjured ? 5.2f : 2.9f;
-
-        pelvisRb.AddTorque(physRig.m_pelvis.transform.forward * (-hurtSide * Mathf.Abs(wobble) * tiltAmt), ForceMode.Acceleration);
-        if (wobble > 0.65f)
+        // Limp speed cap directly on locomotion ball
+        float maxSpeed = BothLegsInjured ? 1.55f : 2.65f;
+        if (speed > maxSpeed)
         {
-            pelvisRb.AddForce(Vector3.down * (BothLegsInjured ? 4.0f : 2.1f), ForceMode.Acceleration);
+            Vector3 clamped = flatVel * (maxSpeed / speed);
+            locoRb.velocity = new Vector3(clamped.x, vel.y, clamped.z);
         }
 
-        // If BOTH legs are shot, periodically stumble over while trying to walk!
-        if (BothLegsInjured && speed > 0.7f && Time.time >= _nextBothLegStumbleTime)
+        // Asymmetric limp gait hitch (actually felt in VR every step!)
+        float prevSin = Mathf.Sin(_limpPhase);
+        _limpPhase += fdt * (BothLegsInjured ? 4.8f : 5.8f);
+        float curSin = Mathf.Sin(_limpPhase);
+
+        float hurtSide = (RightLegWounds > LeftLegWounds) ? 1f : (LeftLegWounds > RightLegWounds ? -1f : (curSin >= 0f ? 1f : -1f));
+
+        // On each hurt-leg beat, fire a crisp downward & sideways limp hitch
+        if (prevSin <= 0.72f && curSin > 0.72f)
         {
-            _nextBothLegStumbleTime = Time.time + Random.Range(2.4f, 4.4f);
-            Vector3 push = flatVel.normalized + physRig.m_pelvis.transform.right * (Random.value > 0.5f ? 0.55f : -0.55f);
-            StumbleController.BeginBriefLegStumble(rig, push, duration: Random.Range(0.9f, 1.35f));
+            float sev = BothLegsInjured ? 1.55f : 0.9f;
+            Vector3 sideHitch = physRig.m_pelvis.transform.right * (hurtSide * 0.95f * sev);
+            Vector3 slowBurst = -flatVel.normalized * (0.75f * sev);
+
+            if (feetRb != null)
+                feetRb.AddForce(slowBurst + sideHitch * 0.55f, ForceMode.VelocityChange);
+
+            if (pelvisRb != null)
+            {
+                pelvisRb.AddForce(Vector3.down * (1.75f * sev) + sideHitch, ForceMode.VelocityChange);
+                pelvisRb.angularVelocity += physRig.m_pelvis.transform.forward * (-hurtSide * 2.2f * sev);
+            }
+        }
+
+        // If BOTH legs are shot, periodically trip and stumble over while trying to walk!
+        if (BothLegsInjured && speed > 0.55f && Time.time >= _nextBothLegStumbleTime)
+        {
+            _nextBothLegStumbleTime = Time.time + Random.Range(2.1f, 3.8f);
+            Vector3 push = flatVel.normalized + physRig.m_pelvis.transform.right * (Random.value > 0.5f ? 0.65f : -0.65f);
+            StumbleController.BeginBriefLegStumble(rig, push, duration: Random.Range(1.0f, 1.45f));
         }
     }
 
