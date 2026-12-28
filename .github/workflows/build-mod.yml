@@ -6,7 +6,6 @@ on:
     paths:
       - 'src/RagdollPlayerRealistic/**'
       - 'RagdollPlayerRealistic.sln'
-      - 'refs/**'
       - '.github/workflows/build-mod.yml'
   workflow_dispatch:
 
@@ -47,47 +46,22 @@ jobs:
           restore-keys: |
             nuget-
 
-      - name: Cache Bonelab reference DLLs
+      - name: Cache BoneLib DLL
         uses: actions/cache@v4
         with:
-          path: refs
-          key: bonelab-refs-${{ hashFiles('.github/workflows/build-mod.yml') }}
+          path: refs/BoneLib.dll
+          key: bonelib-v3.2.2
 
-      - name: Download reference DLLs (optional secret zip)
-        env:
-          BONELAB_REFS_URL: ${{ secrets.BONELAB_REFS_URL }}
-          BONELAB_REFS_TOKEN: ${{ secrets.BONELAB_REFS_TOKEN }}
+      - name: Download BoneLib.dll (if not cached)
         run: |
           mkdir -p "$REFS_DIR"
-          if [ -f "$REFS_DIR/Il2CppSLZ.Marrow.dll" ]; then
-            echo "Reference DLLs already present."
-            exit 0
+          if [ ! -f "$REFS_DIR/BoneLib.dll" ]; then
+            echo "Downloading BoneLib v3.2.2..."
+            curl -fsSL -o /tmp/BoneLib.zip "https://github.com/yowchap/BoneLib/releases/download/v3.2.2/BoneLib.zip"
+            unzip -qo -j /tmp/BoneLib.zip "Mods/BoneLib.dll" -d "$REFS_DIR"
+            rm -f /tmp/BoneLib.zip
           fi
-
-          if [ -z "$BONELAB_REFS_URL" ]; then
-            echo "::error::Missing Bonelab reference DLLs."
-            echo "Place the required DLLs in a repo folder 'refs/' OR add a private zip URL in GitHub Secret 'BONELAB_REFS_URL'."
-            echo "Required DLLs:"
-            echo "  - 0Harmony.dll (from MelonLoader/net6)"
-            echo "  - Il2CppInterop.Runtime.dll (from MelonLoader/net6)"
-            echo "  - MelonLoader.dll (from MelonLoader/net6)"
-            echo "  - BoneLib.dll (from Mods)"
-            echo "  - Assembly-CSharp.dll, Il2Cppmscorlib.dll, Il2CppSLZ.Marrow.dll,"
-            echo "    Il2CppSystem.dll, Il2CppSystem.Core.dll,"
-            echo "    UnityEngine.CoreModule.dll, UnityEngine.ParticleSystemModule.dll,"
-            echo "    UnityEngine.PhysicsModule.dll (from MelonLoader/Il2CppAssemblies)"
-            exit 1
-          fi
-
-          if [ -n "$BONELAB_REFS_TOKEN" ]; then
-            curl -fsSL -H "Authorization: token $BONELAB_REFS_TOKEN" -o /tmp/bonelab-refs.zip "$BONELAB_REFS_URL"
-          else
-            curl -fsSL -o /tmp/bonelab-refs.zip "$BONELAB_REFS_URL"
-          fi
-
-          unzip -qo -j /tmp/bonelab-refs.zip "*.dll" -d "$REFS_DIR"
-          rm -f /tmp/bonelab-refs.zip
-          ls -lh "$REFS_DIR"
+          ls -lh "$REFS_DIR/BoneLib.dll"
 
       - name: Compile Release DLL
         run: |

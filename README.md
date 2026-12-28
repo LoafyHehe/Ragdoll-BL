@@ -17,11 +17,7 @@ Upgraded `net6.0` MelonLoader 0.6.4 + BoneLib 3.1.0 mod built cleanly from the b
   - **Head shot**: Realistic straight-down drop (not cartoon fly-back), **curling arms**, and **stiffened body posture**
 
 ## Fast Build via GitHub Actions
-The workflow at `.github/workflows/build-mod.yml` runs on `ubuntu-latest` with NuGet & reference caching.
-
-Because copyrighted BONELAB assemblies cannot be redistributed publicly, supply your own flat `refs/` folder (or a private zip URL in the `BONELAB_REFS_URL` repository secret, optionally with `BONELAB_REFS_TOKEN`) containing:
-- From `MelonLoader/net6/`: `0Harmony.dll`, `Il2CppInterop.Runtime.dll`, `MelonLoader.dll`
-- From `Mods/`: `BoneLib.dll`
-- From `MelonLoader/Il2CppAssemblies/`: `Assembly-CSharp.dll`, `Il2Cppmscorlib.dll`, `Il2CppSLZ.Marrow.dll`, `Il2CppSystem.dll`, `Il2CppSystem.Core.dll`, `UnityEngine.CoreModule.dll`, `UnityEngine.ParticleSystemModule.dll`, `UnityEngine.PhysicsModule.dll`
-
-Then run **Actions → Build Bonelab Mod DLL (Fast)** and download `RagdollPlayerRealistic-dll`.
+The workflow at `.github/workflows/build-mod.yml` runs on `ubuntu-latest` with zero setup or secrets required:
+1. Restores `Bonelab.GameLibs.Steam` `6.0.0` from NuGet (includes `LavaGang.MelonLoader 0.6.4`, `Il2CppInterop.Runtime 1.4.5`, `HarmonyX 2.13.0`, and Patch 6 stripped game assemblies).
+2. Downloads and caches `BoneLib.dll` `v3.2.2` from the official `yowchap/BoneLib` release.
+3. Compiles and uploads `RagdollPlayerRealistic.dll` under **Actions → Build Bonelab Mod DLL (Fast) → Artifacts**.
