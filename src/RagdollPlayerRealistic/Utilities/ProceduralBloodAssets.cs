@@ -91,6 +91,7 @@ public static class ProceduralBloodAssets
 
         try
         {
+            var sw = System.Diagnostics.Stopwatch.StartNew();
             SplatterAtlas = BuildBloodAtlas(targetSize);
             DropletTexture = BuildLiquidDropletTexture(48);
 
@@ -113,10 +114,12 @@ public static class ProceduralBloodAssets
             TryConfigureTransparent(ParticleMaterial, renderQueue: 3005);
 
             _initialized = true;
+            sw.Stop();
+            MelonLogger.Msg($"[RPR] Blood atlas ready ({targetSize}x{targetSize}) in {sw.ElapsedMilliseconds}ms.");
         }
         catch (System.Exception ex)
         {
-            MelonLogger.Error($"[RagdollPlayerRealistic] Blood asset init failed: {ex.Message}");
+            MelonLogger.Error($"[RPR] Blood asset init failed: {ex}");
             _initialized = false;
         }
     }
@@ -174,17 +177,17 @@ public static class ProceduralBloodAssets
         DrawSprayFanCell(buf, atlasSize, cellSize, ox: 0, oy: cellSize, seed: 7919);
         DrawDripStreakCell(buf, atlasSize, cellSize, ox: cellSize, oy: cellSize, seed: 9157);
 
-        var tex = new Texture2D(atlasSize, atlasSize, TextureFormat.RGBA32, true)
+        var tex = new Texture2D(atlasSize, atlasSize, TextureFormat.RGBA32, false)
         {
             name = "RPR_BloodAtlas",
             filterMode = FilterMode.Bilinear,
             wrapMode = TextureWrapMode.Clamp
         };
 
-        // Single bulk managed -> native copy
+        // Single bulk managed -> native copy (no mipmaps = instant Quest Vulkan upload)
         Il2CppStructArray<Color32> upload = buf;
         tex.SetPixels32(upload);
-        tex.Apply(true, true);
+        tex.Apply(false, true);
         return tex;
     }
 

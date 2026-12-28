@@ -89,7 +89,16 @@ public static class RigCrouchController
         _cachedRig = physRig;
         _joints.Clear();
 
-        CacheSuspensionJoints(physRig);
+        try
+        {
+            CacheSuspensionJoints(physRig);
+            MelonLogger.Msg($"[RPR] RigCrouch linked {_joints.Count} suspension joint(s).");
+        }
+        catch (Exception ex)
+        {
+            MelonLogger.Error($"[RPR] RigCrouch cache error: {ex.Message}");
+            _joints.Clear();
+        }
         CacheRemapCrouchMember(rig);
     }
 

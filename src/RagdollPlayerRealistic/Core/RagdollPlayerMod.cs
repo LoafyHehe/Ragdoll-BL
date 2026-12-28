@@ -10,7 +10,7 @@ namespace RagdollPlayerRealistic;
 
 public class RagdollPlayerMod : MelonMod
 {
-    public const string Version = "2.0.0";
+    public const string Version = "2.1.0";
     private const float DoubleTapTimer = 0.32f;
 
     private static float _lastTimeInput;
@@ -25,6 +25,7 @@ public class RagdollPlayerMod : MelonMod
 
         ModConfig.SetupPreferences();
         ModConfig.SetupBoneMenu();
+        MelonLogger.Msg($"[RPR] v{Version} initialized (Quest Standalone / net8).");
     }
 
     public override void OnPreferencesLoaded()
@@ -171,23 +172,32 @@ public class RagdollPlayerMod : MelonMod
 
     private void OnLevelLoaded(LevelInfo info)
     {
-        _footsteps.Clear();
-        StumbleController.Cancel();
-        RigCrouchController.Reset();
-        InjuryController.ResetAll(_bodyCache);
-        BloodSystem.OnLevelLoaded();
-
-        RigManager rig = Player.RigManager;
-        if (rig == null)
-            return;
-
-        EnsureBodyCache(rig);
-
-        var footsteps = rig.animationRig?.body?.locomotion?.footsteps;
-        if (footsteps != null && footsteps.Length >= 2)
+        try
         {
-            _footsteps.Add(footsteps[0].stepSfx);
-            _footsteps.Add(footsteps[1].stepSfx);
+            _footsteps.Clear();
+            StumbleController.Cancel();
+            RigCrouchController.Reset();
+            InjuryController.ResetAll(_bodyCache);
+            BloodSystem.OnLevelLoaded();
+
+            RigManager rig = Player.RigManager;
+            if (rig == null)
+                return;
+
+            EnsureBodyCache(rig);
+
+            var footsteps = rig.animationRig?.body?.locomotion?.footsteps;
+            if (footsteps != null && footsteps.Length >= 2)
+            {
+                _footsteps.Add(footsteps[0].stepSfx);
+                _footsteps.Add(footsteps[1].stepSfx);
+            }
+
+            MelonLogger.Msg("[RPR] Level loaded OK.");
+        }
+        catch (System.Exception ex)
+        {
+            MelonLogger.Error($"[RPR] OnLevelLoaded error: {ex}");
         }
     }
 

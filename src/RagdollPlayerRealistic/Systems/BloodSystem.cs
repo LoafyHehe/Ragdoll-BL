@@ -86,11 +86,7 @@ public static class BloodSystem
         TearDown();
         _cachedPlayerRoot = null;
         ComputeRaycastMask();
-
-        if (ModConfig.BloodEnabled)
-        {
-            EnsurePool();
-        }
+        // Lazy-init pool & blood atlas on first hit so scene load never blocks
     }
 
     public static void ClearAll()
@@ -896,47 +892,55 @@ public static class BloodSystem
         if (_isInitialized && _root != null && _particleSystem != null && _decalBatch != null)
             return;
 
-        ProceduralBloodAssets.EnsureInitialized(AtlasSize);
-        if (ProceduralBloodAssets.DecalMaterial == null || ProceduralBloodAssets.ParticleMaterial == null)
-            return;
+        try
+        {
+            ProceduralBloodAssets.EnsureInitialized(AtlasSize);
+            if (ProceduralBloodAssets.DecalMaterial == null || ProceduralBloodAssets.ParticleMaterial == null)
+                return;
 
-        _root = new GameObject("RPR_BloodSystem");
-        Object.DontDestroyOnLoad(_root);
+            _root = new GameObject("RPR_BloodSystem");
+            Object.DontDestroyOnLoad(_root);
 
-        // 1. Single shared world-space ParticleSystem using Stretched liquid ribbons
-        var psGo = new GameObject("RPR_BloodParticles");
-        psGo.transform.SetParent(_root.transform, false);
-        _particleSystem = psGo.AddComponent<ParticleSystem>();
+            // 1. Single shared world-space ParticleSystem using Stretched liquid ribbons
+            var psGo = new GameObject("RPR_BloodParticles");
+            psGo.transform.SetParent(_root.transform, false);
+            _particleSystem = psGo.AddComponent<ParticleSystem>();
 
-        var main = _particleSystem.main;
-        main.playOnAwake = false;
-        main.loop = false;
-        main.simulationSpace = ParticleSystemSimulationSpace.World;
-        main.maxParticles = MaxParticles;
-        main.gravityModifier = 1.55f;
-        main.startSpeed = 0f;
-        main.startSize = 0.03f;
-        main.startLifetime = 0.75f;
+            var main = _particleSystem.main;
+            main.playOnAwake = false;
+            main.loop = false;
+            main.simulationSpace = ParticleSystemSimulationSpace.World;
+            main.maxParticles = MaxParticles;
+            main.gravityModifier = 1.55f;
+            main.startSpeed = 0f;
+            main.startSize = 0.03f;
+            main.startLifetime = 0.75f;
 
-        var emission = _particleSystem.emission;
-        emission.enabled = false;
+            var emission = _particleSystem.emission;
+            emission.enabled = false;
 
-        var psRenderer = psGo.GetComponent<ParticleSystemRenderer>();
-        psRenderer.sharedMaterial = ProceduralBloodAssets.ParticleMaterial;
-        psRenderer.renderMode = ParticleSystemRenderMode.Stretch;
-        psRenderer.velocityScale = 0.048f;
-        psRenderer.lengthScale = 1.65f;
-        psRenderer.shadowCastingMode = ShadowCastingMode.Off;
-        psRenderer.receiveShadows = false;
+            var psRenderer = psGo.GetComponent<ParticleSystemRenderer>();
+            psRenderer.sharedMaterial = ProceduralBloodAssets.ParticleMaterial;
+            psRenderer.renderMode = ParticleSystemRenderMode.Stretch;
+            psRenderer.velocityScale = 0.048f;
+            psRenderer.lengthScale = 1.65f;
+            psRenderer.shadowCastingMode = ShadowCastingMode.Off;
+            psRenderer.receiveShadows = false;
 
-        // 2. Single-draw-call batched decal mesh (layered splatter clusters, pools, wall drip runs)
-        _decalBatch = new BloodDecalBatch(_root.transform, MaxDecals);
+            // 2. Single-draw-call batched decal mesh (layered splatter clusters, pools, wall drip runs)
+            _decalBatch = new BloodDecalBatch(_root.transform, MaxDecals);
 
-        _wounds = new ActiveWound[MaxWounds];
-        _runs = new WallRun[MaxRuns];
-        _woundCursor = 0;
-        _runCursor = 0;
-        _isInitialized = true;
+            _wounds = new ActiveWound[MaxWounds];
+            _runs = new WallRun[MaxRuns];
+            _woundCursor = 0;
+            _runCursor = 0;
+            _isInitialized = true;
+        }
+        catch (Exception ex)
+        {
+            MelonLoader.MelonLogger.Error($"[RPR] BloodSystem init failed: {ex}");
+            TearDown();
+        }
     }
 
     private static void TearDown()
