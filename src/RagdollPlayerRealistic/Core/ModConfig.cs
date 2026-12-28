@@ -43,7 +43,7 @@ public static class ModConfig
     public static MelonPreferences_Entry<bool> PrefDirectionalDive { get; private set; }
     public static MelonPreferences_Entry<bool> PrefDoublePressStandUp { get; private set; }
 
-    // Delirium-inspired Euphoria active-ragdoll behavior prefs
+    // Delirium-inspired Euphoria & Upgraded Ragdoll prefs
     public static MelonPreferences_Entry<bool> PrefEuphoriaEnabled { get; private set; }
     public static MelonPreferences_Entry<bool> PrefEuphoriaFlinch { get; private set; }
     public static MelonPreferences_Entry<bool> PrefEuphoriaCatchFall { get; private set; }
@@ -51,6 +51,11 @@ public static class ModConfig
     public static MelonPreferences_Entry<bool> PrefEuphoriaWrithe { get; private set; }
     public static MelonPreferences_Entry<bool> PrefEuphoriaRecovery { get; private set; }
     public static MelonPreferences_Entry<bool> PrefEuphoriaShock { get; private set; }
+    public static MelonPreferences_Entry<bool> PrefEuphoriaAnimatorClips { get; private set; }
+    public static MelonPreferences_Entry<bool> PrefKeepHandsActiveInRagdoll { get; private set; }
+    public static MelonPreferences_Entry<bool> PrefRagdollReloadAssist { get; private set; }
+    public static MelonPreferences_Entry<bool> PrefRagdollMoveControl { get; private set; }
+    public static MelonPreferences_Entry<bool> PrefImprovedRagdollPhysics { get; private set; }
 
     // Fast cached runtime values (avoids dictionary lookups per frame)
     public static bool IsEnabled { get; private set; } = true;
@@ -86,6 +91,11 @@ public static class ModConfig
     public static bool EuphoriaWrithe { get; private set; } = true;
     public static bool EuphoriaRecovery { get; private set; } = true;
     public static bool EuphoriaShock { get; private set; } = true;
+    public static bool EuphoriaAnimatorClips { get; private set; } = true;
+    public static bool KeepHandsActiveInRagdoll { get; private set; } = true;
+    public static bool RagdollReloadAssist { get; private set; } = true;
+    public static bool RagdollMoveControl { get; private set; } = true;
+    public static bool ImprovedRagdollPhysics { get; private set; } = true;
 
     // BoneMenu handles for sync on PreferencesLoaded
     private static BoolElement _enabledEl;
@@ -117,6 +127,11 @@ public static class ModConfig
     private static BoolElement _euphoriaWritheEl;
     private static BoolElement _euphoriaRecoveryEl;
     private static BoolElement _euphoriaShockEl;
+    private static BoolElement _euphoriaAnimEl;
+    private static BoolElement _handsActiveEl;
+    private static BoolElement _reloadAssistEl;
+    private static BoolElement _ragdollMoveEl;
+    private static BoolElement _improvedRagdollEl;
 
     public static void SetupPreferences()
     {
@@ -155,6 +170,11 @@ public static class ModConfig
         PrefEuphoriaWrithe = Category.CreateEntry("EuphoriaWrithe", true);
         PrefEuphoriaRecovery = Category.CreateEntry("EuphoriaRecovery", true);
         PrefEuphoriaShock = Category.CreateEntry("EuphoriaShock", true);
+        PrefEuphoriaAnimatorClips = Category.CreateEntry("EuphoriaAnimatorClips", true);
+        PrefKeepHandsActiveInRagdoll = Category.CreateEntry("KeepHandsActiveInRagdoll", true);
+        PrefRagdollReloadAssist = Category.CreateEntry("RagdollReloadAssist", true);
+        PrefRagdollMoveControl = Category.CreateEntry("RagdollMoveControl", true);
+        PrefImprovedRagdollPhysics = Category.CreateEntry("ImprovedRagdollPhysics", true);
 
         SyncFromPreferences();
         _setupComplete = true;
@@ -168,9 +188,14 @@ public static class ModConfig
         _bindingEl = root.CreateEnum("Binding", Color.white, Binding, v => SaveEnum(PrefBinding, v, x => Binding = x));
         _handEl = root.CreateEnum("Hand", Color.green, Hand, v => SaveEnum(PrefHand, v, x => Hand = x));
         _modeEl = root.CreateEnum("Fall Mode", Color.cyan, Mode, v => SaveEnum(PrefMode, v, x => Mode = x));
+        _handsActiveEl = root.CreateBool("Keep Hands Free (Limp)", Color.green, KeepHandsActiveInRagdoll, v => Save(PrefKeepHandsActiveInRagdoll, v, x => KeepHandsActiveInRagdoll = x));
+        _reloadAssistEl = root.CreateBool("Reload While Ragdolled", Color.cyan, RagdollReloadAssist, v => Save(PrefRagdollReloadAssist, v, x => RagdollReloadAssist = x));
+        _ragdollMoveEl = root.CreateBool("Stick Steer Stumble/Crawl", Color.white, RagdollMoveControl, v => Save(PrefRagdollMoveControl, v, x => RagdollMoveControl = x));
+        _improvedRagdollEl = root.CreateBool("Enhanced Ragdoll Weight", Color.yellow, ImprovedRagdollPhysics, v => Save(PrefImprovedRagdollPhysics, v, x => ImprovedRagdollPhysics = x));
 
         Page euphoriaPage = root.CreatePage("Euphoria Physics", new Color(0.35f, 0.85f, 1.0f));
         _euphoriaEl = euphoriaPage.CreateBool("Euphoria Enabled", Color.yellow, EuphoriaEnabled, v => Save(PrefEuphoriaEnabled, v, x => EuphoriaEnabled = x));
+        _euphoriaAnimEl = euphoriaPage.CreateBool("Unity Animator Clips", Color.green, EuphoriaAnimatorClips, v => Save(PrefEuphoriaAnimatorClips, v, x => EuphoriaAnimatorClips = x));
         _euphoriaFlinchEl = euphoriaPage.CreateBool("Directional Flinch", Color.white, EuphoriaFlinch, v => Save(PrefEuphoriaFlinch, v, x => EuphoriaFlinch = x));
         _euphoriaRecoveryEl = euphoriaPage.CreateBool("Stagger Auto-Recovery", new Color(0.55f, 1f, 0.55f), EuphoriaRecovery, v => Save(PrefEuphoriaRecovery, v, x => EuphoriaRecovery = x));
         _euphoriaCatchEl = euphoriaPage.CreateBool("Catch Fall & Brace", Color.cyan, EuphoriaCatchFall, v => Save(PrefEuphoriaCatchFall, v, x => EuphoriaCatchFall = x));
@@ -243,6 +268,11 @@ public static class ModConfig
         if (_euphoriaWritheEl != null) _euphoriaWritheEl.Value = EuphoriaWrithe;
         if (_euphoriaRecoveryEl != null) _euphoriaRecoveryEl.Value = EuphoriaRecovery;
         if (_euphoriaShockEl != null) _euphoriaShockEl.Value = EuphoriaShock;
+        if (_euphoriaAnimEl != null) _euphoriaAnimEl.Value = EuphoriaAnimatorClips;
+        if (_handsActiveEl != null) _handsActiveEl.Value = KeepHandsActiveInRagdoll;
+        if (_reloadAssistEl != null) _reloadAssistEl.Value = RagdollReloadAssist;
+        if (_ragdollMoveEl != null) _ragdollMoveEl.Value = RagdollMoveControl;
+        if (_improvedRagdollEl != null) _improvedRagdollEl.Value = ImprovedRagdollPhysics;
     }
 
     private static void SyncFromPreferences()
@@ -280,6 +310,11 @@ public static class ModConfig
         EuphoriaWrithe = PrefEuphoriaWrithe.Value;
         EuphoriaRecovery = PrefEuphoriaRecovery.Value;
         EuphoriaShock = PrefEuphoriaShock.Value;
+        EuphoriaAnimatorClips = PrefEuphoriaAnimatorClips.Value;
+        KeepHandsActiveInRagdoll = PrefKeepHandsActiveInRagdoll.Value;
+        RagdollReloadAssist = PrefRagdollReloadAssist.Value;
+        RagdollMoveControl = PrefRagdollMoveControl.Value;
+        ImprovedRagdollPhysics = PrefImprovedRagdollPhysics.Value;
     }
 
     private static void Save<T>(MelonPreferences_Entry<T> entry, T value, Action<T> setter)

@@ -55,6 +55,11 @@ public static class EuphoriaReactionBehaviors
         _flinchZone = zone;
         _flinchStrength = Mathf.Clamp(damage / 20f, 0.45f, 1.35f);
         _flinchTimer = FlinchDuration;
+
+        EuphoriaAnimator.Play(
+            zone == HitZone.Head ? EuphoriaAnimClip.FlinchHead : EuphoriaAnimClip.FlinchChest,
+            zone == HitZone.RightArm || zone == HitZone.RightLeg ? 1f : -1f,
+            _flinchStrength);
     }
 
     public static void TriggerShock(float duration)
@@ -68,6 +73,7 @@ public static class EuphoriaReactionBehaviors
         _shockPhase = Random.Range(0f, Mathf.PI * 2f);
         _nextShockHapticTime = 0f;
         _shockCollapseTriggered = false;
+        EuphoriaAnimator.Play(EuphoriaAnimClip.ShockSpasm, 1f, 1.15f);
     }
 
     public static void StepPhysicsFixed(RigManager rig, PhysicsRig physRig, float fdt, bool isRagdolled)
@@ -98,7 +104,7 @@ public static class EuphoriaReactionBehaviors
 
     public static void StepArtLate(ArtRig art, PhysicsRig physRig, float dt, bool isRagdolled)
     {
-        if (isRagdolled || InjuryController.IsHeadshotDown || InjuryController.IsChestClutchActive)
+        if (isRagdolled || InjuryController.IsHeadshotDown || InjuryController.IsChestClutchActive || RagdollPhysicsEnhancer.IsReloadingPose)
             return;
 
         // Free-hand defensive flinch shield over the struck zone
@@ -166,8 +172,8 @@ public static class EuphoriaReactionBehaviors
             }
         }
 
-        // Physical free-hand defensive guard snap (only on hands NOT holding a weapon/object)
-        if (!InjuryController.IsChestClutchActive && physRig.m_chest != null)
+        // Physical free-hand defensive guard snap (skip when holding a gun/reloading or clutching wound)
+        if (!InjuryController.IsChestClutchActive && !RagdollPhysicsEnhancer.IsReloadingPose && physRig.m_chest != null)
         {
             Vector3 fwd = Vector3.ProjectOnPlane(physRig.m_chest.forward, Vector3.up);
             if (fwd.sqrMagnitude < 0.001f) fwd = Vector3.forward;

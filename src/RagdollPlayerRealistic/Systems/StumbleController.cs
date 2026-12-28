@@ -68,6 +68,7 @@ public static class StumbleController
         _staggerVel = _stumbleDir * (recoverable ? 1.85f : 2.35f) + rightAxis * (_lateralSign * 0.60f);
 
         ProceduralStumbleIK.Begin(rig, _stumbleDir, _lateralSign, _duration, isBriefLegStumble: false);
+        EuphoriaAnimator.Play(EuphoriaAnimClip.StaggerBack, _lateralSign, recoverable ? 0.85f : 1.05f);
 
         RigCrouchController.EnsureCached(rig, physRig);
         RigCrouchController.SetBaseTarget(0.14f);
@@ -111,6 +112,7 @@ public static class StumbleController
         _staggerVel = _stumbleDir * 1.75f + rightAxis * (_lateralSign * 0.65f);
 
         ProceduralStumbleIK.Begin(rig, _stumbleDir, _lateralSign, _duration, isBriefLegStumble: true);
+        EuphoriaAnimator.Play(EuphoriaAnimClip.StaggerTrip, _lateralSign, 1.0f);
 
         RigCrouchController.EnsureCached(rig, physRig);
         RigCrouchController.SetBaseTarget(0.36f);
@@ -142,6 +144,7 @@ public static class StumbleController
 
         PhysicsRig physRig = rig != null ? rig.physicsRig : null;
         ProceduralStumbleIK.Stop(immediate, physRig);
+        EuphoriaAnimator.Stop(immediate);
 
         if (physRig != null && (physRig.torso == null || !physRig.torso.shutdown))
         {
@@ -179,11 +182,20 @@ public static class StumbleController
             return;
         }
 
-        if (!_recoverable)
+        // Custom thumbstick movement system during stumbles: lets the player steer/fight their stumble!
+        Vector3 stickMove = ModConfig.RagdollMoveControl
+            ? RagdollPhysicsEnhancer.GetThumbstickMoveWorld(_targetRig, physRig)
+            : Vector3.zero;
+
+        if (!_recoverable && stickMove.sqrMagnitude < 0.04f)
         {
             Vector3 curBack = -Vector3.ProjectOnPlane(head != null ? head.forward : pelvis.forward, Vector3.up);
             if (curBack.sqrMagnitude > 0.01f)
                 _stumbleDir = Vector3.Slerp(_stumbleDir, curBack.normalized, fdt * 1.5f).normalized;
+        }
+        else if (stickMove.sqrMagnitude >= 0.04f)
+        {
+            _stumbleDir = Vector3.Slerp(_stumbleDir, stickMove.normalized, fdt * 3.4f).normalized;
         }
 
         ProceduralStumbleIK.UpdateStumbleDirection(_stumbleDir);
@@ -225,7 +237,7 @@ public static class StumbleController
             _nextFallbackPulseTime = _elapsed + Mathf.Lerp(0.32f, 0.22f, progress);
             float sideDir = footSide == 0 ? -1f : 1f;
             float lurchSpeed = Mathf.Lerp(_recoverable ? 1.55f : 1.90f, _recoverable ? 1.85f : 3.35f, progress);
-            _staggerVel = _stumbleDir * lurchSpeed + rightAxis * (sideDir * Mathf.Lerp(0.45f, 1.15f, progress));
+            _staggerVel = _stumbleDir * lurchSpeed + rightAxis * (sideDir * Mathf.Lerp(0.45f, 1.15f, progress)) + stickMove * 0.95f;
 
             RigCrouchController.TriggerDip(Mathf.Lerp(0.07f, 0.15f, progress));
 
@@ -247,7 +259,8 @@ public static class StumbleController
             }
         }
 
-        _staggerVel = Vector3.MoveTowards(_staggerVel, _stumbleDir * Mathf.Lerp(0.9f, _recoverable ? 1.1f : 2.0f, progress), fdt * 2.2f);
+        Vector3 desiredBase = _stumbleDir * Mathf.Lerp(0.9f, _recoverable ? 1.1f : 2.0f, progress) + stickMove * 1.45f;
+        _staggerVel = Vector3.MoveTowards(_staggerVel, desiredBase, fdt * 2.8f);
         if (feetRb != null && !feetRb.isKinematic)
         {
             Vector3 vel = feetRb.velocity;
@@ -286,11 +299,20 @@ public static class StumbleController
     {
         RigCrouchController.SetBaseTarget(progress < 0.65f ? 0.36f : Mathf.Lerp(0.36f, 0f, (progress - 0.65f) / 0.35f));
 
+        Vector3 stickMove = ModConfig.RagdollMoveControl
+            ? RagdollPhysicsEnhancer.GetThumbstickMoveWorld(_targetRig, physRig)
+            : Vector3.zero;
+        if (stickMove.sqrMagnitude >= 0.04f)
+        {
+            _stumbleDir = Vector3.Slerp(_stumbleDir, stickMove.normalized, fdt * 3.0f).normalized;
+            ProceduralStumbleIK.UpdateStumbleDirection(_stumbleDir);
+        }
+
         if (ProceduralStumbleIK.ConsumeStepPlantedEvent(out int footSide))
         {
             float sideDir = footSide == 0 ? -1f : 1f;
             Vector3 rightAxis = Vector3.Cross(Vector3.up, _stumbleDir).normalized;
-            _staggerVel = _stumbleDir * Mathf.Lerp(1.60f, 0.75f, progress) + rightAxis * (sideDir * 0.55f);
+            _staggerVel = _stumbleDir * Mathf.Lerp(1.60f, 0.75f, progress) + rightAxis * (sideDir * 0.55f) + stickMove * 0.85f;
             RigCrouchController.TriggerDip(0.10f);
 
             if (footSide == 0)
@@ -299,7 +321,7 @@ public static class StumbleController
                 HapticsFeedback.PulseRight(0.28f, 0.05f);
         }
 
-        _staggerVel = Vector3.MoveTowards(_staggerVel, Vector3.zero, fdt * 2.8f);
+        _staggerVel = Vector3.MoveTowards(_staggerVel, stickMove * 1.15f, fdt * 2.8f);
         Rigidbody locoRb = physRig.rbFeet != null ? physRig.rbFeet : bodies.PelvisRb;
         if (locoRb != null && !locoRb.isKinematic)
         {
@@ -328,11 +350,13 @@ public static class StumbleController
         Vector3 finalBack = _stumbleDir;
         IsStumbling = false;
         IsBriefLegStumble = false;
+        _recoverable = false;
         _elapsed = 0f;
         _staggerVel = Vector3.zero;
         _targetRig = null;
 
         ProceduralStumbleIK.Stop(immediate: true, rig?.physicsRig);
+        EuphoriaAnimator.Stop(immediate: true);
         RigCrouchController.ClearImmediate();
         RagdollPlayerMod.SetModRagdollOwnership(true);
 
@@ -340,30 +364,18 @@ public static class StumbleController
             return;
 
         PhysicsRig physRig = rig.physicsRig;
-
-        if (ModConfig.Mode == RagdollMode.LIMP)
-        {
-            physRig.ShutdownRig();
-        }
-
-        physRig.RagdollRig();
-
-        if (ModConfig.Mode == RagdollMode.ARM_CONTROL)
-        {
-            physRig.DisableBallLoco();
-            physRig.PhysicalLegs();
-            physRig.legLf?.ShutdownLimb();
-            physRig.legRt?.ShutdownLimb();
-        }
+        RagdollPhysicsEnhancer.ApplyRagdollState(rig, physRig, bodies);
 
         if (bodies.PelvisRb != null)
         {
             bodies.PelvisRb.AddForce(finalBack * 2.8f + Vector3.down * 1.8f, ForceMode.VelocityChange);
             bodies.PelvisRb.angularVelocity += rightAxis * 3.8f;
         }
-        if (bodies.ChestRb != null && bodies.ChestRb != bodies.PelvisRb)
+        if (bodies.ChestRb != null && bodies.ChestRb != pelvisRbFallback(bodies))
         {
             bodies.ChestRb.AddForce(finalBack * 3.2f, ForceMode.VelocityChange);
         }
     }
+
+    private static Rigidbody pelvisRbFallback(RigBodyCache bodies) => bodies?.PelvisRb;
 }

@@ -21,6 +21,7 @@ public static class EuphoriaController
         _worldMask = ~0;
         EuphoriaReactionBehaviors.Reset();
         EuphoriaFallBehaviors.Reset();
+        EuphoriaAnimator.Reset();
         ProceduralStumbleIK.Reset();
     }
 
@@ -101,10 +102,17 @@ public static class EuphoriaController
         if (!ModConfig.EuphoriaEnabled)
             return;
 
-        // 2. Flinch & Shock reactions
+        // 2. Unity AnimationCurve Euphoria pose evaluator
+        EuphoriaAnimator.Advance(fdt);
+        if (!StumbleController.IsStumbling && !EuphoriaReactionBehaviors.IsFlinchActive)
+        {
+            EuphoriaAnimator.ApplyToPhysicsRig(rig, physRig, fdt);
+        }
+
+        // 3. Flinch & Shock reactions
         EuphoriaReactionBehaviors.StepPhysicsFixed(rig, physRig, fdt, isRagdolled);
 
-        // 3. CatchFall, BraceForImpact, HighFall, LedgeReach & BodyWrithe
+        // 4. CatchFall, BraceForImpact, HighFall, LedgeReach & BodyWrithe
         EuphoriaFallBehaviors.StepPhysicsFixed(physRig, bodies, fdt, isRagdolled, _worldMask);
     }
 
@@ -125,10 +133,13 @@ public static class EuphoriaController
         if (!ModConfig.EuphoriaEnabled)
             return;
 
-        // 2. Flinch arm guard & shock tremor polish
+        // 2. Unity AnimationCurve Euphoria pose polish
+        EuphoriaAnimator.ApplyToArtRig(art, physRig, isRagdolled);
+
+        // 3. Flinch arm guard & shock tremor polish
         EuphoriaReactionBehaviors.StepArtLate(art, physRig, dt, isRagdolled);
 
-        // 3. CatchFall / LedgeReach free-arm brace polish
+        // 4. CatchFall / LedgeReach free-arm brace polish
         EuphoriaFallBehaviors.StepArtLate(art, physRig, isRagdolled);
     }
 

@@ -50,12 +50,16 @@ public static class EuphoriaFallBehaviors
         if (ModConfig.EuphoriaHighFall && (isDangling || airborneDrop || (isRagdolled && bodyVel.y < -2.8f)))
         {
             StepHighFallAndLedge(physRig, bodies, bodyVel, fdt, isDangling, isRagdolled, worldMask);
+            if (!StumbleController.IsStumbling)
+                EuphoriaAnimator.Play(EuphoriaAnimClip.HighFallFlail, 1f, 1.0f);
         }
 
         // 2. CatchFall & BraceForImpact (hands reach toward imminent wall/ground impact, chin tucks)
         if (ModConfig.EuphoriaCatchFall && (fallingRagdoll || airborneDrop))
         {
-            StepCatchFallAndBrace(physRig, bodies, bodyVel, worldMask);
+            StepCatchFallAndBrace(physRig, bodies, bodyVel, worldMask, airborneDrop);
+            if (_hasBraceTarget && _braceUrgency > 0.25f && !StumbleController.IsStumbling)
+                EuphoriaAnimator.Play(EuphoriaAnimClip.CatchFallBrace, 1f, _braceUrgency);
         }
 
         // 3. BodyWrithe (downed ground agony/squirming when wounded & settled on ground)
@@ -67,7 +71,7 @@ public static class EuphoriaFallBehaviors
 
     public static void StepArtLate(ArtRig art, PhysicsRig physRig, bool isRagdolled)
     {
-        if (art == null || !ModConfig.EuphoriaEnabled)
+        if (art == null || !ModConfig.EuphoriaEnabled || RagdollPhysicsEnhancer.IsReloadingPose)
             return;
 
         // Subtle ArtRig polish ONLY during active ragdoll / fall reach on free arms
@@ -197,7 +201,8 @@ public static class EuphoriaFallBehaviors
         PhysicsRig physRig,
         RigBodyCache bodies,
         Vector3 bodyVel,
-        int worldMask)
+        int worldMask,
+        bool isAirborneDrop)
     {
         float speed = bodyVel.magnitude;
         if (speed < 0.75f)
@@ -219,17 +224,20 @@ public static class EuphoriaFallBehaviors
         if (_braceUrgency <= 0.05f)
             return;
 
-        Vector3 torsoRight = physRig.m_chest != null ? physRig.m_chest.right : Vector3.right;
-        // Spread lateral axis cleanly orthogonal to surface normal so left/right hands brace shoulder-width apart
-        Vector3 lat = Vector3.ProjectOnPlane(torsoRight, _braceNormal);
-        if (lat.sqrMagnitude < 0.01f) lat = Vector3.Cross(_braceNormal, Vector3.forward);
-        lat = lat.sqrMagnitude > 0.001f ? lat.normalized : Vector3.right;
+        // Only reach hands out if NOT holding/reloading a gun on the ground
+        if (isAirborneDrop || !RagdollPhysicsEnhancer.IsReloadingPose)
+        {
+            Vector3 torsoRight = physRig.m_chest != null ? physRig.m_chest.right : Vector3.right;
+            Vector3 lat = Vector3.ProjectOnPlane(torsoRight, _braceNormal);
+            if (lat.sqrMagnitude < 0.01f) lat = Vector3.Cross(_braceNormal, Vector3.forward);
+            lat = lat.sqrMagnitude > 0.001f ? lat.normalized : Vector3.right;
 
-        float handForce = Mathf.Lerp(10f, 22f, _braceUrgency);
-        if (EuphoriaReactionBehaviors.IsHandFree(physRig.leftHand))
-            PullHand(physRig.leftHand.rb, _bracePoint - lat * 0.18f, bodyVel * 0.25f, handForce);
-        if (EuphoriaReactionBehaviors.IsHandFree(physRig.rightHand))
-            PullHand(physRig.rightHand.rb, _bracePoint + lat * 0.18f, bodyVel * 0.25f, handForce);
+            float handForce = Mathf.Lerp(10f, 22f, _braceUrgency);
+            if (EuphoriaReactionBehaviors.IsHandFree(physRig.leftHand))
+                PullHand(physRig.leftHand.rb, _bracePoint - lat * 0.18f, bodyVel * 0.25f, handForce);
+            if (EuphoriaReactionBehaviors.IsHandFree(physRig.rightHand))
+                PullHand(physRig.rightHand.rb, _bracePoint + lat * 0.18f, bodyVel * 0.25f, handForce);
+        }
 
         // Tuck head/chin slightly away from incoming surface normal to protect the skull!
         if (bodies?.HeadRb != null && !bodies.HeadRb.isKinematic)
@@ -244,6 +252,9 @@ public static class EuphoriaFallBehaviors
         float traumaWeight = Mathf.Clamp01(TraumaState.BleedRate / 4.0f);
         if (traumaWeight < 0.12f)
             return;
+
+        if (!StumbleController.IsStumbling)
+            EuphoriaAnimator.Play(EuphoriaAnimClip.BodyWrithe, 1f, traumaWeight);
 
         _writhePhase += fdt * Mathf.Lerp(2.6f, 4.2f, traumaWeight);
         float slowRoll = Mathf.Sin(_writhePhase);
@@ -262,8 +273,8 @@ public static class EuphoriaFallBehaviors
             bodies.PelvisRb.AddTorque(torque, ForceMode.Acceleration);
         }
 
-        // Curl one free hand intermittently toward chest/stomach if not already clutched by InjuryController
-        if (!InjuryController.IsChestClutchActive && physRig.m_chest != null)
+        // Curl one free hand intermittently toward chest ONLY if player is NOT holding a gun / reloading!
+        if (!InjuryController.IsChestClutchActive && !RagdollPhysicsEnhancer.IsReloadingPose && physRig.m_chest != null)
         {
             Vector3 chestCore = physRig.m_chest.position + physRig.m_chest.forward * 0.12f - physRig.m_chest.up * 0.08f;
             float reachWeight = Mathf.Max(0f, pulse) * 7.5f * traumaWeight;

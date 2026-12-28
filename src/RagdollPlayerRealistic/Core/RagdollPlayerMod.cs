@@ -134,6 +134,17 @@ public class RagdollPlayerMod : MelonMod
         StumbleController.FixedUpdate(fdt, _bodyCache);
         InjuryController.FixedUpdate(fdt, rig, _bodyCache);
         RigCrouchController.FixedUpdate(fdt, rig, rig.physicsRig);
+
+        PhysicsRig phys = rig.physicsRig;
+        bool isDown = (phys.torso != null && phys.torso.shutdown) || !phys.ballLocoEnabled || InjuryController.IsHeadshotDown;
+        if (isDown && !StumbleController.IsStumbling)
+        {
+            RagdollPhysicsEnhancer.FixedUpdateRagdolled(rig, phys, _bodyCache, fdt);
+        }
+        else
+        {
+            RagdollPhysicsEnhancer.RefreshHeldItems(phys);
+        }
     }
 
     public static bool DisableFootstep(FootstepSFX sfx)
@@ -292,22 +303,10 @@ public class RagdollPlayerMod : MelonMod
             return;
         }
 
-        // Instant ragdoll or action dive
+        // Instant ragdoll or action dive with active hands & enhanced physics
         PhysicsRig physicsRig = rig.physicsRig;
         RigCrouchController.ClearImmediate();
-        if (ModConfig.Mode == RagdollMode.LIMP)
-        {
-            physicsRig.ShutdownRig();
-        }
-        physicsRig.RagdollRig();
-
-        if (ModConfig.Mode == RagdollMode.ARM_CONTROL)
-        {
-            physicsRig.DisableBallLoco();
-            physicsRig.PhysicalLegs();
-            physicsRig.legLf?.ShutdownLimb();
-            physicsRig.legRt?.ShutdownLimb();
-        }
+        RagdollPhysicsEnhancer.ApplyRagdollState(rig, physicsRig, _bodyCache);
 
         if (isDiving)
         {
@@ -331,22 +330,9 @@ public class RagdollPlayerMod : MelonMod
         InjuryController.ClearDownState(_bodyCache);
 
         PhysicsRig physicsRig = rig.physicsRig;
-        if (physicsRig.feet == null || physicsRig.knee == null || physicsRig.m_pelvis == null)
-            return;
-
-        Transform feet = physicsRig.feet.transform;
-        Transform knee = physicsRig.knee.transform;
-        Transform pelvis = physicsRig.m_pelvis.transform;
-
-        physicsRig.TurnOnRig();
-        physicsRig.UnRagdollRig();
-        physicsRig.KinematicLegs();
         ProceduralStumbleIK.RestoreDrives(physicsRig);
-
-        Vector3 position = pelvis.position;
-        Quaternion rotation = pelvis.rotation;
-        knee.SetPositionAndRotation(position, rotation);
-        feet.SetPositionAndRotation(position, rotation);
+        RagdollPhysicsEnhancer.PerformSmoothStandUp(rig, physicsRig, _bodyCache);
+        RagdollPhysicsEnhancer.Reset();
     }
 
     private void OnLevelLoaded(LevelInfo info)
@@ -360,6 +346,7 @@ public class RagdollPlayerMod : MelonMod
             IsModControllingRagdoll = false;
             StumbleController.Cancel(immediate: true);
             EuphoriaController.OnLevelLoaded();
+            RagdollPhysicsEnhancer.Reset();
             RigCrouchController.Reset();
             InjuryController.ResetAll(_bodyCache);
             TraumaState.Reset();
