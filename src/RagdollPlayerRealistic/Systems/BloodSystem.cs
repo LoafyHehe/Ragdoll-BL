@@ -2,6 +2,7 @@ using System;
 using Il2CppSLZ.Marrow;
 using UnityEngine;
 using UnityEngine.Rendering;
+using Object = UnityEngine.Object;
 using Random = UnityEngine.Random;
 
 namespace RagdollPlayerRealistic;
@@ -63,7 +64,8 @@ public static class BloodSystem
     private static int _maxRuns = 10;
     private static int _maxParticles = 140;
     private static int _sprayScale = 1;
-    private static int _worldRaycastMask = Physics.DefaultRaycastLayers;
+    private const int DefaultRaycastLayers = ~(1 << 2);
+    private static int _worldRaycastMask = DefaultRaycastLayers;
 
     private static bool _isInitialized;
     private static Transform _cachedPlayerRoot;
@@ -655,9 +657,6 @@ public static class BloodSystem
         var emission = _particleSystem.emission;
         emission.enabled = false;
 
-        var shape = _particleSystem.shape;
-        shape.enabled = false;
-
         var psRenderer = psGo.GetComponent<ParticleSystemRenderer>();
         psRenderer.sharedMaterial = ProceduralBloodAssets.ParticleMaterial;
         psRenderer.shadowCastingMode = ShadowCastingMode.Off;
@@ -694,7 +693,7 @@ public static class BloodSystem
 
     private static void ComputeRaycastMask()
     {
-        int mask = Physics.DefaultRaycastLayers;
+        int mask = DefaultRaycastLayers;
         int playerLayer = LayerMask.NameToLayer("Player");
         if (playerLayer >= 0)
             mask &= ~(1 << playerLayer);

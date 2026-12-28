@@ -326,8 +326,8 @@ public static class InjuryController
         // 3. Optionally drop held weapons/items so hands cleanly rush to clutch the wound
         if (ModConfig.DetachHandsOnChestShot)
         {
-            physRig.leftHand?.TryDetach();
-            physRig.rightHand?.TryDetach();
+            DetachHand(physRig.leftHand);
+            DetachHand(physRig.rightHand);
         }
 
         _chestClutchTimer = ModConfig.ChestHoldDuration;
@@ -342,8 +342,8 @@ public static class InjuryController
         _headshotCurlTimer = 10.0f;
 
         // Release held objects so arms curl realistically
-        physRig.leftHand?.TryDetach();
-        physRig.rightHand?.TryDetach();
+        DetachHand(physRig.leftHand);
+        DetachHand(physRig.rightHand);
 
         // Kill leg support immediately so the body drops straight down (not cartoon fly-back)
         physRig.DisableBallLoco();
@@ -489,5 +489,21 @@ public static class InjuryController
             force = force * (MaxHandForce / mag);
 
         handRb.AddForce(force, ForceMode.Force);
+    }
+
+    private static void DetachHand(Hand hand)
+    {
+        if (hand == null)
+            return;
+
+        GameObject attachedGo = hand.m_CurrentAttachedGO;
+        if (attachedGo == null)
+            return;
+
+        Grip grip = attachedGo.GetComponent<Grip>();
+        if (grip != null && hand.m_CurrentAttachedGO == grip.gameObject)
+        {
+            grip.ForceDetach(hand);
+        }
     }
 }
