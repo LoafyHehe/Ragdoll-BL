@@ -86,8 +86,7 @@ public static class BloodLightSampler
             if (_results == null)
                 _results = new Il2CppStructArray<Color>(1);
 
-            SphericalHarmonicsL2 sh = default;
-            LightProbes.GetInterpolatedProbe(pos, null, ref sh);
+            LightProbes.GetInterpolatedProbe(pos, null, out SphericalHarmonicsL2 sh);
 
             // Empty / unbaked probe returns near-zero SH DC coefficients -> keep full brightness
             float dc = Mathf.Abs(sh[0, 0]) + Mathf.Abs(sh[1, 0]) + Mathf.Abs(sh[2, 0]);

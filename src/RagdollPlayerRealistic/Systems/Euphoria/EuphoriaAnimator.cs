@@ -133,8 +133,8 @@ public static class EuphoriaAnimator
         if (anim == null || anim.m_spine == null || anim.m_chest == null)
             return;
 
-        // Sync animation speed factor gently if Unity Animator is present on AnimInputRig
-        Animator unityAnim = rig.GetComponentInChildren<AnimInputRig>()?.avatarAnim;
+        // Sync animation speed factor gently if Unity Animator is present on active Avatar
+        Animator unityAnim = rig.avatar != null ? rig.avatar.animator : null;
         float speedScale = unityAnim != null && unityAnim.enabled ? Mathf.Clamp(unityAnim.speed, 0.5f, 1.5f) : 1f;
         float evalT = Mathf.Clamp(_clipTime * speedScale, 0f, _clips[(int)_activeClip].Duration);
 

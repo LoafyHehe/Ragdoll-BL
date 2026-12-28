@@ -624,14 +624,16 @@ public static class ProceduralBloodAssets
             {
                 if (IsMainTexName(lower))
                 {
-                    mat.SetTexture(propName, tex);
+                    if (tex != null)
+                        mat.SetTexture(propName, tex);
                     mat.SetTextureScale(propName, Vector2.one);
                     mat.SetTextureOffset(propName, Vector2.zero);
                     setMainTex = true;
                 }
                 else if (lower.Contains("mas") || lower.Contains("metallicsmooth") || lower.Contains("metallicgloss"))
                 {
-                    mat.SetTexture(propName, WetMasTexture);
+                    if (WetMasTexture != null)
+                        mat.SetTexture(propName, WetMasTexture);
                 }
                 else
                 {
@@ -662,7 +664,7 @@ public static class ProceduralBloodAssets
             }
         }
 
-        if (!setMainTex)
+        if (!setMainTex && tex != null)
         {
             if (mat.HasProperty("_BaseMap")) { mat.SetTexture("_BaseMap", tex); setMainTex = true; }
             if (mat.HasProperty("_MainTex")) { mat.SetTexture("_MainTex", tex); setMainTex = true; }
@@ -772,6 +774,20 @@ public static class ProceduralBloodAssets
     {
         if (mat.HasProperty(prop))
             mat.SetFloat(prop, val);
+    }
+
+    internal static Shader FindBestAlphaShader()
+    {
+        return FindFallbackAlphaShader();
+    }
+
+    internal static void TryConfigureTransparent(Material mat, int renderQueue)
+    {
+        if (mat == null)
+            return;
+
+        Texture2D existingTex = mat.mainTexture != null ? mat.mainTexture.TryCast<Texture2D>() : null;
+        ConfigureMaterial(mat, existingTex, renderQueue, mat.color);
     }
 
     private static Shader FindFallbackAlphaShader()
