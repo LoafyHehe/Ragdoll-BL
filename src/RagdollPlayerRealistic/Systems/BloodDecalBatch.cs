@@ -89,7 +89,7 @@ public sealed class BloodDecalBatch
         _mesh.uv = _uvs;
         _mesh.colors32 = _cols;
         _mesh.triangles = _tris;
-        _mesh.bounds = new Bounds(Vector3.zero, new Vector3(400f, 400f, 400f));
+        _mesh.bounds = new Bounds(Vector3.zero, new Vector3(1000f, 1000f, 1000f));
 
         _go = new GameObject("RPR_BloodDecalBatch");
         if (parent != null)

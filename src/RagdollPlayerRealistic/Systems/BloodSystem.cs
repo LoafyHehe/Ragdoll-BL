@@ -8,8 +8,8 @@ using Random = UnityEngine.Random;
 namespace RagdollPlayerRealistic;
 
 /// <summary>
-/// Ultra-optimized procedural blood engine tuned for Meta Quest standalone:
-/// - 1-draw-call batched decal mesh (140 max) with fast 256x256 organic blood atlas
+/// Ultra-optimized photorealistic blood engine tuned for Meta Quest standalone:
+/// - 1-draw-call batched decal mesh (140 max) with embedded 512x512 real blood PNG atlas
 /// - Stretched liquid droplet jets (ParticleSystemRenderMode.Stretch) instead of fuzzy spheres
 /// - Zone-specific trauma:
 ///     * Arms: high-pressure brachial arterial spurting for ~9.5s as the arm moves
@@ -67,7 +67,7 @@ public static class BloodSystem
     private static int _woundCursor;
     private static int _runCursor;
 
-    private const int AtlasSize = 256;
+    private const int AtlasSize = 512;
     private const int MaxDecals = 140;
     private const int MaxWounds = 16;
     private const int MaxRuns = 12;
@@ -77,16 +77,34 @@ public static class BloodSystem
     private static int _worldRaycastMask = DefaultRaycastLayers;
 
     private static bool _isInitialized;
+    private static bool _warmUpPending;
+    private static float _warmUpDelay;
+    private static bool _emitDisabled;
     private static Transform _cachedPlayerRoot;
     private static int _raycastsThisFrame;
     private const int MaxRaycastsPerFrame = 3;
+    private static float _nextDragTrailTime;
+
+    public static int ActiveWoundCount
+    {
+        get
+        {
+            int count = 0;
+            for (int i = 0; i < _wounds.Length; i++)
+                if (_wounds[i].Active) count++;
+            return count;
+        }
+    }
 
     public static void OnLevelLoaded()
     {
         TearDown();
         _cachedPlayerRoot = null;
+        _emitDisabled = false;
         ComputeRaycastMask();
-        // Lazy-init pool & blood atlas on first hit so scene load never blocks
+        // Warm up safely 1.5s after scene load on main Update thread (zero load freeze, zero combat-callback init)
+        _warmUpPending = true;
+        _warmUpDelay = 1.5f;
     }
 
     public static void ClearAll()
@@ -155,7 +173,9 @@ public static class BloodSystem
                     : Random.Range(0.22f, 0.48f);
 
         Color entryColor = ProceduralBloodAssets.SampleWetColor(entryOxy);
-        Transform woundAnchor = anchor != null ? anchor : rig.physicsRig.m_pelvis.transform;
+        Transform woundAnchor = anchor != null
+            ? anchor
+            : (rig.physicsRig != null && rig.physicsRig.m_pelvis != null ? rig.physicsRig.m_pelvis.transform : rig.transform);
 
         // 1. Zone-tuned entry spray burst
         if (isArm)
@@ -317,24 +337,96 @@ public static class BloodSystem
 
     public static void Update(float dt)
     {
-        if (!_isInitialized || !ModConfig.BloodEnabled)
+        if (!ModConfig.BloodEnabled)
+            return;
+
+        if (_warmUpPending)
+        {
+            // Never initialize blood objects mid-load before the player rig actually exists
+            RigManager activeRig = BoneLib.Player.RigManager;
+            if (activeRig == null || activeRig.physicsRig == null)
+                return;
+
+            _warmUpDelay -= Mathf.Clamp(dt, 0f, 0.05f);
+            if (_warmUpDelay <= 0f)
+            {
+                _warmUpPending = false;
+                EnsurePool();
+            }
+            return;
+        }
+
+        if (!_isInitialized)
             return;
 
         _raycastsThisFrame = 0;
         float now = Time.time;
 
-        if (ModConfig.BloodDrips)
+        try
         {
-            UpdateWounds(dt, now);
-        }
+            if (ModConfig.BloodDrips)
+            {
+                UpdateWounds(dt, now);
+            }
 
-        if (ModConfig.WallDripRuns)
+            if (ModConfig.WallDripRuns)
+            {
+                UpdateWallRuns(dt);
+            }
+
+            // Batched single-draw-call drying curve & GPU upload
+            _decalBatch?.Tick(now);
+        }
+        catch (Exception ex)
         {
-            UpdateWallRuns(dt);
+            MelonLoader.MelonLogger.Error($"[RPR] BloodSystem.Update error: {ex.Message}");
         }
+    }
 
-        // Batched single-draw-call drying curve & GPU upload
-        _decalBatch?.Tick(now);
+    /// <summary>
+    /// Leaves elongated smear trails when a bleeding player slides, crawls, or is dragged across the floor.
+    /// </summary>
+    public static void UpdateDragTrail(RigManager rig, RigBodyCache bodies)
+    {
+        if (!_isInitialized || !ModConfig.BloodEnabled || !ModConfig.BloodDragTrails)
+            return;
+
+        if (rig == null || rig.physicsRig == null || bodies?.PelvisRb == null)
+            return;
+
+        float now = Time.time;
+        if (now < _nextDragTrailTime || _raycastsThisFrame >= MaxRaycastsPerFrame)
+            return;
+
+        if (ActiveWoundCount <= 0)
+            return;
+
+        PhysicsRig physRig = rig.physicsRig;
+        bool isDown = (physRig.torso != null && physRig.torso.shutdown) || !physRig.ballLocoEnabled || InjuryController.IsHeadshotDown;
+        if (!isDown)
+            return;
+
+        Vector3 vel = bodies.PelvisRb.velocity;
+        Vector3 flatVel = Vector3.ProjectOnPlane(vel, Vector3.up);
+        if (flatVel.sqrMagnitude < 0.20f) // ~0.45 m/s minimum slide speed
+            return;
+
+        _nextDragTrailTime = now + 0.28f;
+        Vector3 pelvisPos = bodies.PelvisRb.position;
+        if (!IsFinite(pelvisPos))
+            return;
+
+        Color col = ProceduralBloodAssets.SampleWetColor(Random.Range(0.18f, 0.42f));
+        TryProjectSplatter(
+            pelvisPos + Vector3.up * 0.12f,
+            Vector3.down,
+            maxDist: 0.72f,
+            baseRadius: 0.072f,
+            maxRadius: 0.16f,
+            wetColor: col,
+            cellIndex: 2,
+            smearDir: flatVel.normalized,
+            allowWallRun: false);
     }
 
     private static void UpdateWounds(float dt, float now)
@@ -661,7 +753,8 @@ public static class BloodSystem
         Vector3 right = Vector3.Cross(n, up).normalized;
 
         float halfW = baseRadius * Random.Range(0.90f, 1.24f);
-        float halfH = coreCellIndex == 2 ? halfW * Random.Range(1.35f, 1.85f) : halfW;
+        // Stretch directional spray fans longer along their travel direction for realistic cast-off streaks
+        float halfH = coreCellIndex == 2 ? halfW * Random.Range(1.55f, 2.35f) : halfW;
         float alpha = Mathf.Clamp(wetColor.a * Random.Range(0.90f, 1.0f), 0.78f, 0.98f);
 
         _decalBatch.Put(
@@ -696,7 +789,7 @@ public static class BloodSystem
             Vector3 satRight = Vector3.Cross(n, satUp).normalized;
 
             float satW = baseRadius * Random.Range(0.42f, 0.82f);
-            float satH = satCell == 2 ? satW * Random.Range(1.35f, 1.90f) : satW;
+            float satH = satCell == 2 ? satW * Random.Range(1.50f, 2.25f) : satW;
             // Subtle tone variation between dark oxblood core and slightly brighter outer cast-off
             float shade = Random.Range(0.76f, 1.12f);
             Color satColor = new Color(
@@ -751,7 +844,7 @@ public static class BloodSystem
         Vector3 right = Vector3.Cross(normal, downTangent).normalized;
         float halfW = Mathf.Clamp(baseRadius * 0.25f, 0.014f, 0.042f);
         float initHalfLen = 0.026f;
-        float maxLen = Mathf.Clamp(baseRadius * Random.Range(3.6f, 6.4f), 0.22f, 0.85f);
+        float maxLen = Mathf.Clamp(baseRadius * Random.Range(4.0f, 7.2f), 0.25f, 0.95f);
 
         Vector3 top = startPos + normal * 0.0035f + downTangent * (baseRadius * 0.30f) + right * lateralOffset;
         Vector3 center = top + downTangent * initHalfLen;
@@ -799,57 +892,74 @@ public static class BloodSystem
         bool fineMist,
         float sizeScale)
     {
-        if (_particleSystem == null)
+        if (_particleSystem == null || _emitDisabled || !IsFinite(origin) || !IsFinite(axis))
             return;
 
         Color baseCol = ProceduralBloodAssets.SampleWetColor(oxy);
 
-        for (int i = 0; i < count; i++)
+        try
         {
-            Vector3 dir = SampleConeDirection(axis, halfAngleDeg);
-            // Non-linear droplet size distribution: mostly crisp flying drops + occasional heavy blobs
-            float r = Random.value;
-            float size = fineMist
-                ? Mathf.Lerp(0.011f, 0.036f, r * r) * sizeScale
-                : Mathf.Lerp(0.016f, 0.056f, r * r * r) * sizeScale;
-
-            float spd = Mathf.Lerp(speedMin, speedMax, Mathf.Pow(Random.value, 0.72f));
-            var ep = new ParticleSystem.EmitParams
+            for (int i = 0; i < count; i++)
             {
-                position = origin + dir * Random.Range(0f, 0.03f),
-                velocity = dir * spd,
-                startSize = size,
-                startLifetime = fineMist ? Random.Range(0.24f, 0.56f) : Random.Range(0.36f, 0.92f),
-                startColor = new Color(
+                Vector3 dir = SampleConeDirection(axis, halfAngleDeg);
+                // Non-linear droplet size distribution: mostly crisp flying drops + occasional heavy blobs
+                float r = Random.value;
+                float size = fineMist
+                    ? Mathf.Lerp(0.011f, 0.036f, r * r) * sizeScale
+                    : Mathf.Lerp(0.016f, 0.056f, r * r * r) * sizeScale;
+
+                float spd = Mathf.Lerp(speedMin, speedMax, Mathf.Pow(Random.value, 0.72f));
+                var ep = new ParticleSystem.EmitParams();
+                ep.position = origin + dir * Random.Range(0f, 0.03f);
+                ep.velocity = dir * spd;
+                ep.startSize = size;
+                ep.startLifetime = fineMist ? Random.Range(0.24f, 0.56f) : Random.Range(0.36f, 0.92f);
+                ep.startColor = new Color(
                     Mathf.Clamp01(baseCol.r * Random.Range(0.84f, 1.24f)),
                     Mathf.Clamp01(baseCol.g * Random.Range(0.75f, 1.20f)),
                     Mathf.Clamp01(baseCol.b * Random.Range(0.75f, 1.20f)),
-                    fineMist ? 0.78f : 0.96f)
-            };
-            _particleSystem.Emit(ep, 1);
+                    fineMist ? 0.78f : 0.96f);
+                _particleSystem.Emit(ep, 1);
+            }
+        }
+        catch (Exception ex)
+        {
+            _emitDisabled = true;
+            MelonLoader.MelonLogger.Error($"[RPR] ParticleSystem.Emit disabled due to error: {ex.Message}");
         }
     }
 
     private static void EmitGravityDrips(Vector3 origin, Vector3 normal, int count, float severity, float oxy)
     {
-        if (_particleSystem == null)
+        if (_particleSystem == null || _emitDisabled || !IsFinite(origin) || !IsFinite(normal))
             return;
 
         Color col = ProceduralBloodAssets.SampleWetColor(oxy * 0.60f);
 
-        for (int i = 0; i < count; i++)
+        try
         {
-            Vector3 vel = normal * Random.Range(0.06f, 0.28f) + Vector3.down * Random.Range(0.22f, 0.58f);
-            var ep = new ParticleSystem.EmitParams
+            for (int i = 0; i < count; i++)
             {
-                position = origin + new Vector3(Random.Range(-0.022f, 0.022f), 0f, Random.Range(-0.022f, 0.022f)),
-                velocity = vel,
-                startSize = Random.Range(0.015f, 0.034f) * Mathf.Clamp(severity, 0.85f, 1.35f),
-                startLifetime = Random.Range(0.45f, 0.92f),
-                startColor = col
-            };
-            _particleSystem.Emit(ep, 1);
+                Vector3 vel = normal * Random.Range(0.06f, 0.28f) + Vector3.down * Random.Range(0.22f, 0.58f);
+                var ep = new ParticleSystem.EmitParams();
+                ep.position = origin + new Vector3(Random.Range(-0.022f, 0.022f), 0f, Random.Range(-0.022f, 0.022f));
+                ep.velocity = vel;
+                ep.startSize = Random.Range(0.015f, 0.034f) * Mathf.Clamp(severity, 0.85f, 1.35f);
+                ep.startLifetime = Random.Range(0.45f, 0.92f);
+                ep.startColor = col;
+                _particleSystem.Emit(ep, 1);
+            }
         }
+        catch (Exception ex)
+        {
+            _emitDisabled = true;
+            MelonLoader.MelonLogger.Error($"[RPR] ParticleSystem drip emit disabled: {ex.Message}");
+        }
+    }
+
+    private static bool IsFinite(Vector3 v)
+    {
+        return float.IsFinite(v.x) && float.IsFinite(v.y) && float.IsFinite(v.z);
     }
 
     private static Vector3 SampleConeDirection(Vector3 axis, float halfAngleDeg)
@@ -898,9 +1008,14 @@ public static class BloodSystem
             if (ProceduralBloodAssets.DecalMaterial == null || ProceduralBloodAssets.ParticleMaterial == null)
                 return;
 
+            GameObject existing = GameObject.Find("RPR_BloodSystem");
+            if (existing != null)
+                Object.Destroy(existing);
+
             _root = new GameObject("RPR_BloodSystem");
             Object.DontDestroyOnLoad(_root);
 
+            MelonLoader.MelonLogger.Msg("[RPR] Creating blood ParticleSystem...");
             // 1. Single shared world-space ParticleSystem using Stretched liquid ribbons
             var psGo = new GameObject("RPR_BloodParticles");
             psGo.transform.SetParent(_root.transform, false);
@@ -922,13 +1037,16 @@ public static class BloodSystem
             var psRenderer = psGo.GetComponent<ParticleSystemRenderer>();
             psRenderer.sharedMaterial = ProceduralBloodAssets.ParticleMaterial;
             psRenderer.renderMode = ParticleSystemRenderMode.Stretch;
-            psRenderer.velocityScale = 0.048f;
-            psRenderer.lengthScale = 1.65f;
+            psRenderer.velocityScale = 0.068f;
+            psRenderer.lengthScale = 2.0f;
             psRenderer.shadowCastingMode = ShadowCastingMode.Off;
             psRenderer.receiveShadows = false;
+            MelonLoader.MelonLogger.Msg("[RPR] Blood ParticleSystem ready.");
 
+            MelonLoader.MelonLogger.Msg("[RPR] Creating blood decal batch...");
             // 2. Single-draw-call batched decal mesh (layered splatter clusters, pools, wall drip runs)
             _decalBatch = new BloodDecalBatch(_root.transform, MaxDecals);
+            MelonLoader.MelonLogger.Msg("[RPR] Blood decal batch ready.");
 
             _wounds = new ActiveWound[MaxWounds];
             _runs = new WallRun[MaxRuns];

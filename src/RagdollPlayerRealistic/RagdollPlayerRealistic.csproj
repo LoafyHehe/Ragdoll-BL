@@ -3,7 +3,7 @@
   <PropertyGroup>
     <TargetFramework>net8.0</TargetFramework>
     <OutputType>Library</OutputType>
-    <AssemblyName>RagdollPlayerRealistic</AssemblyName>
+    <AssemblyName>RagdollBL</AssemblyName>
     <RootNamespace>RagdollPlayerRealistic</RootNamespace>
     <LangVersion>latest</LangVersion>
     <Nullable>disable</Nullable>
@@ -43,6 +43,10 @@
       <HintPath>$(BONELAB_DIR)\Mods\BoneLib.dll</HintPath>
       <Private>false</Private>
     </Reference>
+  </ItemGroup>
+
+  <ItemGroup>
+    <EmbeddedResource Include="Resources\*.png" />
   </ItemGroup>
 
 </Project>

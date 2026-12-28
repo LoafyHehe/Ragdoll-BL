@@ -75,6 +75,7 @@ public static class RigCrouchController
         _remapTarget = null;
         _remapCrouchField = null;
         _remapCrouchProp = null;
+        _firstCrouchLogged = false;
     }
 
     public static void EnsureCached(RigManager rig, PhysicsRig physRig)
@@ -132,9 +133,25 @@ public static class RigCrouchController
             return;
         }
 
-        ApplyJointCrouch(_currentCrouch);
-        WriteRemapCrouch(Mathf.Clamp01(_currentCrouch / MaxCrouchMeters));
+        if (!_firstCrouchLogged && _currentCrouch > 0.04f)
+        {
+            _firstCrouchLogged = true;
+            MelonLogger.Msg($"[RPR] First crouch applied: {_currentCrouch:F3}m ({_joints.Count} joints).");
+        }
+
+        try
+        {
+            ApplyJointCrouch(_currentCrouch);
+            WriteRemapCrouch(Mathf.Clamp01(_currentCrouch / MaxCrouchMeters));
+        }
+        catch (Exception ex)
+        {
+            MelonLogger.Error($"[RPR] RigCrouch update error: {ex.Message}");
+            _joints.Clear();
+        }
     }
+
+    private static bool _firstCrouchLogged;
 
     private static void CacheSuspensionJoints(PhysicsRig physRig)
     {
@@ -187,22 +204,28 @@ public static class RigCrouchController
                 OriginalAutoConfigure = j.autoConfigureConnectedAnchor,
                 Overridden = false
             });
+            MelonLogger.Msg($"[RPR] RigCrouch joint: {owner.name} -> {other.name} (shiftSelf={shiftSelf})");
         }
     }
 
     private static void ApplyJointCrouch(float crouchMeters)
     {
+        if (!float.IsFinite(crouchMeters))
+            return;
+
         for (int i = 0; i < _joints.Count; i++)
         {
             SuspensionJoint s = _joints[i];
-            if (s.Joint == null || s.ConnectedBody == null)
+            if (s.Joint == null || s.ConnectedBody == null || s.Joint.connectedBody != s.ConnectedBody)
                 continue;
 
             if (s.ShiftSelfAnchor)
             {
                 // Joint sits on the upper body: shifting anchor UP pulls upper body DOWN into a crouch
                 Vector3 upLocal = s.Joint.transform.InverseTransformDirection(Vector3.up);
-                s.Joint.anchor = s.OriginalAnchor + upLocal * crouchMeters;
+                Vector3 target = s.OriginalAnchor + upLocal * crouchMeters;
+                if (IsFinite(target))
+                    s.Joint.anchor = target;
             }
             else
             {
@@ -210,7 +233,9 @@ public static class RigCrouchController
                 if (!s.Overridden)
                     s.Joint.autoConfigureConnectedAnchor = false;
                 Vector3 upLocal = s.ConnectedBody.transform.InverseTransformDirection(Vector3.up);
-                s.Joint.connectedAnchor = s.OriginalConnectedAnchor + upLocal * crouchMeters;
+                Vector3 target = s.OriginalConnectedAnchor + upLocal * crouchMeters;
+                if (IsFinite(target))
+                    s.Joint.connectedAnchor = target;
             }
 
             s.Overridden = true;
@@ -226,22 +251,34 @@ public static class RigCrouchController
             if (!s.Overridden)
                 continue;
 
-            if (s.Joint != null)
+            try
             {
-                if (s.ShiftSelfAnchor)
+                if (s.Joint != null)
                 {
-                    s.Joint.anchor = s.OriginalAnchor;
+                    if (s.ShiftSelfAnchor)
+                    {
+                        s.Joint.anchor = s.OriginalAnchor;
+                    }
+                    else
+                    {
+                        s.Joint.connectedAnchor = s.OriginalConnectedAnchor;
+                        s.Joint.autoConfigureConnectedAnchor = s.OriginalAutoConfigure;
+                    }
                 }
-                else
-                {
-                    s.Joint.connectedAnchor = s.OriginalConnectedAnchor;
-                    s.Joint.autoConfigureConnectedAnchor = s.OriginalAutoConfigure;
-                }
+            }
+            catch
+            {
+                // Ignore destroyed joints on avatar/scene swap
             }
 
             s.Overridden = false;
             _joints[i] = s;
         }
+    }
+
+    private static bool IsFinite(Vector3 v)
+    {
+        return float.IsFinite(v.x) && float.IsFinite(v.y) && float.IsFinite(v.z);
     }
 
     private static void CacheRemapCrouchMember(RigManager rig)

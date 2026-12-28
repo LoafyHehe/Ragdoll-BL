@@ -1,6 +1,6 @@
 {
-  "name": "Ragdoll Player Realistic",
-  "description": "BONELAB C# MelonLoader mod with optimized procedural blood, exit wounds, stumbling, and locational gunshot reactions.",
+  "name": "Ragdoll BL",
+  "description": "Ragdoll BL — BONELAB Quest standalone C# mod with procedural blood, stumbling, locational injuries, trauma overlay, and haptics.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

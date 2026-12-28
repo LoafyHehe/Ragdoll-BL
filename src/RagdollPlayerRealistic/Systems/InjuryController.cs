@@ -176,7 +176,8 @@ public static class InjuryController
 
         PhysicsRig physRig = rig.physicsRig;
         RigCrouchController.EnsureCached(rig, physRig);
-        Vector3 dir = shotDirection.sqrMagnitude > 0.001f ? shotDirection.normalized : -physRig.m_pelvis.transform.forward;
+        Vector3 fallbackFwd = physRig.m_pelvis != null ? -physRig.m_pelvis.transform.forward : -rig.transform.forward;
+        Vector3 dir = shotDirection.sqrMagnitude > 0.001f ? shotDirection.normalized : fallbackFwd;
         float strength = Mathf.Clamp(damage / 18f, 0.7f, 1.8f);
 
         switch (zone)
@@ -305,6 +306,16 @@ public static class InjuryController
         {
             UpdateLegLimp(rig, physRig, bodies, fdt);
         }
+
+        // 5. Arm injury: subtle shock recoil jitter on the damaged hand
+        if (TraumaState.LeftArmDamaged && bodies.LeftHandRb != null && !bodies.LeftHandRb.isKinematic)
+        {
+            bodies.LeftHandRb.AddForce(Random.insideUnitSphere * 65f, ForceMode.Force);
+        }
+        if (TraumaState.RightArmDamaged && bodies.RightHandRb != null && !bodies.RightHandRb.isKinematic)
+        {
+            bodies.RightHandRb.AddForce(Random.insideUnitSphere * 65f, ForceMode.Force);
+        }
     }
 
     private static void ApplyLegJolt(RigBodyCache bodies, PhysicsRig physRig, Vector3 dir, float sideSign, float strength)
@@ -313,14 +324,20 @@ public static class InjuryController
         physRig.KinematicLegs();
         RigCrouchController.TriggerDip(BothLegsInjured ? 0.26f : 0.18f);
 
-        Vector3 flatDir = Vector3.ProjectOnPlane(dir, Vector3.up).normalized;
-        if (physRig.rbFeet != null)
+        Vector3 flatDir = Vector3.ProjectOnPlane(dir, Vector3.up);
+        if (flatDir.sqrMagnitude > 0.0001f)
+            flatDir.Normalize();
+        else
+            flatDir = Vector3.zero;
+
+        if (physRig.rbFeet != null && !physRig.rbFeet.isKinematic)
             physRig.rbFeet.AddForce(flatDir * (1.8f * strength), ForceMode.VelocityChange);
 
-        if (bodies.PelvisRb != null)
+        if (bodies.PelvisRb != null && !bodies.PelvisRb.isKinematic)
         {
             bodies.PelvisRb.AddForce(flatDir * (2.0f * strength) + Vector3.down * (2.6f * strength), ForceMode.VelocityChange);
-            bodies.PelvisRb.angularVelocity += physRig.m_pelvis.transform.forward * (-sideSign * 2.4f * strength);
+            if (physRig.m_pelvis != null)
+                bodies.PelvisRb.angularVelocity += physRig.m_pelvis.transform.forward * (-sideSign * 2.4f * strength);
         }
     }
 

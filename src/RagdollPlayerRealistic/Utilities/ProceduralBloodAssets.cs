@@ -1,3 +1,5 @@
+using System.IO;
+using System.Reflection;
 using Il2CppInterop.Runtime.InteropTypes.Arrays;
 using MelonLoader;
 using UnityEngine;
@@ -5,27 +7,27 @@ using UnityEngine;
 namespace RagdollPlayerRealistic;
 
 /// <summary>
-/// Ultra-fast procedural 2x2 blood atlas generator (256x256 Meta Quest standalone).
-/// Renders entirely inside a managed Color32[] array with bounding-box droplet stamping
-/// and fast inline 2-octave value noise, then bulk-uploads ONCE to Unity.
-/// Total generation time: ~2ms — zero load-screen freeze!
-/// Atlas cells:
-///   0 (0,0): High-velocity impact splatter burst with tapered tendrils &amp; crisp satellites
-///   1 (1,0): Thick wet blood pool with undulating border, clot eddies &amp; dark meniscus rim
-///   2 (0,1): Directional spray fan / smear with elongated comet tails &amp; mist specks
-///   3 (1,1): Organic meandering wall drip trail feeding a plump tear bead
+/// Real photorealistic 2x2 blood splatter atlas loader (512x512 embedded PNG, Quest standalone).
+/// Loads embedded PNGs directly from RagdollBL.dll via ImageConversion.LoadImage for instant
+/// zero-freeze init and crisp photographic detail, falling back to fast procedural generation
+/// only if an embedded resource is ever unavailable.
+/// Atlas cells (Unity UV layout):
+///   0 (0,0): Photorealistic radial impact burst with sharp cast-off spikes &amp; satellite drops
+///   1 (1,0): Thick glossy wet blood pool with meniscus rim highlight &amp; satellite beads
+///   2 (0,1): Directional arterial spray fan with fine mist &amp; stretched comet streaks (+V)
+///   3 (1,1): Glossy meandering wall drip rivulets ending in teardrop beads (faded top edge)
 /// </summary>
 public static class ProceduralBloodAssets
 {
-    public const int DefaultAtlasSize = 256;
+    public const int DefaultAtlasSize = 512;
 
     public static int CurrentAtlasSize { get; private set; } = DefaultAtlasSize;
 
-    // Rich, high-contrast real blood palette:
+    // Rich, high-contrast real blood palette calibrated for our bright tintable PNG atlas:
     // Arterial (bright oxygenated crimson), Venous (deep maroon-oxblood), Dried (dark burgundy-brown)
-    public static readonly Color ArterialColor = new Color(0.62f, 0.018f, 0.016f, 0.96f);
-    public static readonly Color VenousColor = new Color(0.24f, 0.008f, 0.010f, 0.97f);
-    public static readonly Color DriedColor = new Color(0.11f, 0.008f, 0.008f, 0.90f);
+    public static readonly Color ArterialColor = new Color(0.84f, 0.042f, 0.034f, 0.96f);
+    public static readonly Color VenousColor = new Color(0.42f, 0.018f, 0.020f, 0.97f);
+    public static readonly Color DriedColor = new Color(0.18f, 0.015f, 0.014f, 0.90f);
 
     public static Texture2D SplatterAtlas { get; private set; }
     public static Texture2D DropletTexture { get; private set; }
@@ -60,7 +62,7 @@ public static class ProceduralBloodAssets
     {
         int col = cellIndex & 1;
         int row = (cellIndex >> 1) & 1;
-        float pad = 2.0f / (CurrentAtlasSize > 64 ? CurrentAtlasSize : 64);
+        float pad = 4.0f / (CurrentAtlasSize > 64 ? CurrentAtlasSize : 64);
         float u0 = col * 0.5f + pad;
         float v0 = row * 0.5f + pad;
         float u1 = (col + 1) * 0.5f - pad;
@@ -75,9 +77,7 @@ public static class ProceduralBloodAssets
 
     public static void EnsureInitialized(int atlasSize)
     {
-        int targetSize = atlasSize >= 384 ? 512 : 256;
         if (_initialized &&
-            CurrentAtlasSize == targetSize &&
             DecalMaterial != null &&
             ParticleMaterial != null &&
             SplatterAtlas != null &&
@@ -87,13 +87,27 @@ public static class ProceduralBloodAssets
         }
 
         Dispose();
-        CurrentAtlasSize = targetSize;
+        int fallbackSize = atlasSize >= 384 ? 512 : 256;
 
         try
         {
             var sw = System.Diagnostics.Stopwatch.StartNew();
-            SplatterAtlas = BuildBloodAtlas(targetSize);
-            DropletTexture = BuildLiquidDropletTexture(48);
+
+            bool embeddedAtlas = false;
+            SplatterAtlas = TryLoadEmbeddedTexture("blood_atlas.png", "RPR_BloodAtlas");
+            if (SplatterAtlas != null)
+            {
+                embeddedAtlas = true;
+                CurrentAtlasSize = SplatterAtlas.width > 0 ? SplatterAtlas.width : DefaultAtlasSize;
+            }
+            else
+            {
+                CurrentAtlasSize = fallbackSize;
+                SplatterAtlas = BuildBloodAtlas(fallbackSize);
+            }
+
+            DropletTexture = TryLoadEmbeddedTexture("blood_drop.png", "RPR_BloodDrop")
+                ?? BuildLiquidDropletTexture(48);
 
             Shader decalShader = FindBestAlphaShader();
             DecalMaterial = new Material(decalShader)
@@ -115,12 +129,73 @@ public static class ProceduralBloodAssets
 
             _initialized = true;
             sw.Stop();
-            MelonLogger.Msg($"[RPR] Blood atlas ready ({targetSize}x{targetSize}) in {sw.ElapsedMilliseconds}ms.");
+            string srcLabel = embeddedAtlas ? "embedded-PNG" : "procedural-fallback";
+            MelonLogger.Msg($"[RPR] Blood atlas ready ({CurrentAtlasSize}x{CurrentAtlasSize}, {srcLabel}, shader={decalShader?.name ?? "null"}) in {sw.ElapsedMilliseconds}ms.");
         }
         catch (System.Exception ex)
         {
             MelonLogger.Error($"[RPR] Blood asset init failed: {ex}");
             _initialized = false;
+        }
+    }
+
+    private static Texture2D TryLoadEmbeddedTexture(string fileSuffix, string textureName)
+    {
+        try
+        {
+            Assembly asm = Assembly.GetExecutingAssembly();
+            string[] names = asm.GetManifestResourceNames();
+            string matched = null;
+            for (int i = 0; i < names.Length; i++)
+            {
+                if (names[i].EndsWith(fileSuffix, System.StringComparison.OrdinalIgnoreCase))
+                {
+                    matched = names[i];
+                    break;
+                }
+            }
+
+            if (matched == null)
+            {
+                MelonLogger.Warning($"[RPR] Embedded texture not found: {fileSuffix}");
+                return null;
+            }
+
+            using Stream stream = asm.GetManifestResourceStream(matched);
+            if (stream == null)
+                return null;
+
+            using var ms = new MemoryStream((int)(stream.Length > 0 ? stream.Length : 16384));
+            stream.CopyTo(ms);
+            byte[] bytes = ms.ToArray();
+            if (bytes.Length < 16)
+                return null;
+
+            var tex = new Texture2D(2, 2, TextureFormat.RGBA32, false)
+            {
+                name = textureName,
+                filterMode = FilterMode.Bilinear,
+                wrapMode = TextureWrapMode.Clamp
+            };
+
+            // Keep markNonReadable=false for Quest Vulkan driver stability
+            Il2CppStructArray<byte> upload = bytes;
+            bool ok = ImageConversion.LoadImage(tex, upload, false);
+            if (!ok || tex.width <= 2 || tex.height <= 2)
+            {
+                Object.Destroy(tex);
+                MelonLogger.Warning($"[RPR] ImageConversion.LoadImage failed for {fileSuffix}");
+                return null;
+            }
+
+            tex.filterMode = FilterMode.Bilinear;
+            tex.wrapMode = TextureWrapMode.Clamp;
+            return tex;
+        }
+        catch (System.Exception ex)
+        {
+            MelonLogger.Warning($"[RPR] Failed loading embedded texture {fileSuffix}: {ex.Message}");
+            return null;
         }
     }
 
@@ -133,13 +208,13 @@ public static class ProceduralBloodAssets
         _initialized = false;
     }
 
-    private static Shader FindBestAlphaShader()
+    internal static Shader FindBestAlphaShader()
     {
         string[] candidates =
         {
-            "Sprites/Default",
             "Universal Render Pipeline/Particles/Unlit",
             "Particles/Standard Unlit",
+            "Sprites/Default",
             "Legacy Shaders/Particles/Alpha Blended",
             "Unlit/Transparent",
             "Unlit/Color"
@@ -155,14 +230,24 @@ public static class ProceduralBloodAssets
         return Shader.Find("Standard");
     }
 
-    private static void TryConfigureTransparent(Material mat, int renderQueue)
+    internal static void TryConfigureTransparent(Material mat, int renderQueue)
     {
         if (mat == null) return;
         mat.renderQueue = renderQueue;
         if (mat.HasProperty("_BaseMap")) mat.SetTexture("_BaseMap", mat.mainTexture);
         if (mat.HasProperty("_BaseColor")) mat.SetColor("_BaseColor", Color.white);
         if (mat.HasProperty("_Color")) mat.SetColor("_Color", Color.white);
-        if (mat.HasProperty("_Surface")) mat.SetFloat("_Surface", 1f);
+        if (mat.HasProperty("_Surface"))
+        {
+            mat.SetFloat("_Surface", 1f);
+            if (mat.HasProperty("_Blend")) mat.SetFloat("_Blend", 0f);
+            if (mat.HasProperty("_ZWrite")) mat.SetFloat("_ZWrite", 0f);
+            if (mat.HasProperty("_AlphaClip")) mat.SetFloat("_AlphaClip", 0f);
+            if (mat.HasProperty("_SrcBlend")) mat.SetFloat("_SrcBlend", (float)UnityEngine.Rendering.BlendMode.SrcAlpha);
+            if (mat.HasProperty("_DstBlend")) mat.SetFloat("_DstBlend", (float)UnityEngine.Rendering.BlendMode.OneMinusSrcAlpha);
+            mat.EnableKeyword("_SURFACE_TYPE_TRANSPARENT");
+            mat.DisableKeyword("_ALPHATEST_ON");
+        }
         if (mat.HasProperty("_Cull")) mat.SetFloat("_Cull", 0f);
     }
 
@@ -184,10 +269,10 @@ public static class ProceduralBloodAssets
             wrapMode = TextureWrapMode.Clamp
         };
 
-        // Single bulk managed -> native copy (no mipmaps = instant Quest Vulkan upload)
+        // Single bulk managed -> native copy (keep readable for Quest Vulkan driver stability)
         Il2CppStructArray<Color32> upload = buf;
         tex.SetPixels32(upload);
-        tex.Apply(false, true);
+        tex.Apply(false, false);
         return tex;
     }
 
@@ -612,7 +697,7 @@ public static class ProceduralBloodAssets
         };
         Il2CppStructArray<Color32> upload = buf;
         tex.SetPixels32(upload);
-        tex.Apply(false, true);
+        tex.Apply(false, false);
         return tex;
     }
 

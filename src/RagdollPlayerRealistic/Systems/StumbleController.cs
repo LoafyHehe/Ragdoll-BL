@@ -241,6 +241,7 @@ public static class StumbleController
 
         // Restore joint crouch offsets cleanly BEFORE handing body over to full ragdoll physics
         RigCrouchController.ClearImmediate();
+        RagdollPlayerMod.SetModRagdollOwnership(true);
 
         if (rig == null || rig.physicsRig == null)
             return;

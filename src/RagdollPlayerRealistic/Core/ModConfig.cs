@@ -8,7 +8,7 @@ namespace RagdollPlayerRealistic;
 
 public static class ModConfig
 {
-    private const string CategoryName = "Ragdoll Player Realistic";
+    private const string CategoryName = "Ragdoll BL";
 
     public static MelonPreferences_Category Category { get; private set; }
     private static bool _setupComplete;
@@ -33,6 +33,15 @@ public static class ModConfig
     public static MelonPreferences_Entry<bool> PrefExitWounds { get; private set; }
     public static MelonPreferences_Entry<bool> PrefBloodDrips { get; private set; }
     public static MelonPreferences_Entry<bool> PrefWallDripRuns { get; private set; }
+    public static MelonPreferences_Entry<bool> PrefBloodDragTrails { get; private set; }
+
+    // Trauma, haptics & active ragdoll prefs (inspired by ImpactBlackout & QuestRagdoll)
+    public static MelonPreferences_Entry<bool> PrefScreenBloodOverlay { get; private set; }
+    public static MelonPreferences_Entry<bool> PrefBleedOutSystem { get; private set; }
+    public static MelonPreferences_Entry<bool> PrefControllerHaptics { get; private set; }
+    public static MelonPreferences_Entry<bool> PrefImpactBlackout { get; private set; }
+    public static MelonPreferences_Entry<bool> PrefDirectionalDive { get; private set; }
+    public static MelonPreferences_Entry<bool> PrefDoublePressStandUp { get; private set; }
 
     // Fast cached runtime values (avoids dictionary lookups per frame)
     public static bool IsEnabled { get; private set; } = true;
@@ -52,6 +61,14 @@ public static class ModConfig
     public static bool ExitWounds { get; private set; } = true;
     public static bool BloodDrips { get; private set; } = true;
     public static bool WallDripRuns { get; private set; } = true;
+    public static bool BloodDragTrails { get; private set; } = true;
+
+    public static bool ScreenBloodOverlay { get; private set; } = true;
+    public static bool BleedOutSystem { get; private set; } = true;
+    public static bool ControllerHaptics { get; private set; } = true;
+    public static bool ImpactBlackout { get; private set; } = true;
+    public static bool DirectionalDive { get; private set; } = true;
+    public static bool DoublePressStandUp { get; private set; }
 
     // BoneMenu handles for sync on PreferencesLoaded
     private static BoolElement _enabledEl;
@@ -69,6 +86,13 @@ public static class ModConfig
     private static BoolElement _exitWoundsEl;
     private static BoolElement _dripsEl;
     private static BoolElement _wallRunsEl;
+    private static BoolElement _dragTrailsEl;
+    private static BoolElement _screenBloodEl;
+    private static BoolElement _bleedOutEl;
+    private static BoolElement _hapticsEl;
+    private static BoolElement _blackoutEl;
+    private static BoolElement _diveEl;
+    private static BoolElement _doubleStandEl;
 
     public static void SetupPreferences()
     {
@@ -91,6 +115,14 @@ public static class ModConfig
         PrefExitWounds = Category.CreateEntry("ExitWounds", true);
         PrefBloodDrips = Category.CreateEntry("BloodDrips", true);
         PrefWallDripRuns = Category.CreateEntry("WallDripRuns", true);
+        PrefBloodDragTrails = Category.CreateEntry("BloodDragTrails", true);
+
+        PrefScreenBloodOverlay = Category.CreateEntry("ScreenBloodOverlay", true);
+        PrefBleedOutSystem = Category.CreateEntry("BleedOutSystem", true);
+        PrefControllerHaptics = Category.CreateEntry("ControllerHaptics", true);
+        PrefImpactBlackout = Category.CreateEntry("ImpactBlackout", true);
+        PrefDirectionalDive = Category.CreateEntry("DirectionalDive", true);
+        PrefDoublePressStandUp = Category.CreateEntry("DoublePressStandUp", false);
 
         SyncFromPreferences();
         _setupComplete = true;
@@ -120,7 +152,17 @@ public static class ModConfig
         _exitWoundsEl = bloodPage.CreateBool("Exit Wounds", new Color(0.95f, 0.25f, 0.2f), ExitWounds, v => Save(PrefExitWounds, v, x => ExitWounds = x));
         _dripsEl = bloodPage.CreateBool("Dripping Wounds", new Color(0.9f, 0.35f, 0.3f), BloodDrips, v => Save(PrefBloodDrips, v, x => BloodDrips = x));
         _wallRunsEl = bloodPage.CreateBool("Wall Drip Runs", new Color(0.8f, 0.22f, 0.22f), WallDripRuns, v => Save(PrefWallDripRuns, v, x => WallDripRuns = x));
+        _dragTrailsEl = bloodPage.CreateBool("Blood Drag Trails", new Color(0.75f, 0.14f, 0.14f), BloodDragTrails, v => Save(PrefBloodDragTrails, v, x => BloodDragTrails = x));
         bloodPage.CreateFunction("Clear Blood Pools", Color.yellow, BloodSystem.ClearAll);
+
+        Page traumaPage = root.CreatePage("Trauma & VR FX", new Color(0.95f, 0.25f, 0.45f));
+        _screenBloodEl = traumaPage.CreateBool("Screen Blood Overlay", Color.red, ScreenBloodOverlay, v => Save(PrefScreenBloodOverlay, v, x => ScreenBloodOverlay = x));
+        _bleedOutEl = traumaPage.CreateBool("Bleed-Out System", new Color(0.9f, 0.2f, 0.2f), BleedOutSystem, v => Save(PrefBleedOutSystem, v, x => BleedOutSystem = x));
+        _blackoutEl = traumaPage.CreateBool("Impact Blackout Flash", Color.white, ImpactBlackout, v => Save(PrefImpactBlackout, v, x => ImpactBlackout = x));
+        _hapticsEl = traumaPage.CreateBool("Controller Haptics", Color.cyan, ControllerHaptics, v => Save(PrefControllerHaptics, v, x => ControllerHaptics = x));
+        _diveEl = traumaPage.CreateBool("Directional Dive Fall", new Color(1f, 0.7f, 0.2f), DirectionalDive, v => Save(PrefDirectionalDive, v, x => DirectionalDive = x));
+        _doubleStandEl = traumaPage.CreateBool("Double-Press Stand Up", Color.yellow, DoublePressStandUp, v => Save(PrefDoublePressStandUp, v, x => DoublePressStandUp = x));
+        traumaPage.CreateFunction("Heal & Stop Bleeding", Color.green, RagdollPlayerMod.HealPlayerInjuries);
     }
 
     public static void OnPreferencesLoaded()
@@ -145,6 +187,13 @@ public static class ModConfig
         if (_exitWoundsEl != null) _exitWoundsEl.Value = ExitWounds;
         if (_dripsEl != null) _dripsEl.Value = BloodDrips;
         if (_wallRunsEl != null) _wallRunsEl.Value = WallDripRuns;
+        if (_dragTrailsEl != null) _dragTrailsEl.Value = BloodDragTrails;
+        if (_screenBloodEl != null) _screenBloodEl.Value = ScreenBloodOverlay;
+        if (_bleedOutEl != null) _bleedOutEl.Value = BleedOutSystem;
+        if (_hapticsEl != null) _hapticsEl.Value = ControllerHaptics;
+        if (_blackoutEl != null) _blackoutEl.Value = ImpactBlackout;
+        if (_diveEl != null) _diveEl.Value = DirectionalDive;
+        if (_doubleStandEl != null) _doubleStandEl.Value = DoublePressStandUp;
     }
 
     private static void SyncFromPreferences()
@@ -166,6 +215,14 @@ public static class ModConfig
         ExitWounds = PrefExitWounds.Value;
         BloodDrips = PrefBloodDrips.Value;
         WallDripRuns = PrefWallDripRuns.Value;
+        BloodDragTrails = PrefBloodDragTrails.Value;
+
+        ScreenBloodOverlay = PrefScreenBloodOverlay.Value;
+        BleedOutSystem = PrefBleedOutSystem.Value;
+        ControllerHaptics = PrefControllerHaptics.Value;
+        ImpactBlackout = PrefImpactBlackout.Value;
+        DirectionalDive = PrefDirectionalDive.Value;
+        DoublePressStandUp = PrefDoublePressStandUp.Value;
     }
 
     private static void Save<T>(MelonPreferences_Entry<T> entry, T value, Action<T> setter)
