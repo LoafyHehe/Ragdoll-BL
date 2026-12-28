@@ -67,11 +67,11 @@ public static class BloodSystem
     private static int _woundCursor;
     private static int _runCursor;
 
-    private static int _atlasSize = 512;
-    private static int _maxDecals = 160;
-    private static int _maxWounds = 18;
-    private static int _maxRuns = 16;
-    private static int _maxParticles = 260;
+    private static int _atlasSize = 256;
+    private static int _maxDecals = 140;
+    private static int _maxWounds = 16;
+    private static int _maxRuns = 12;
+    private static int _maxParticles = 220;
     private static int _sprayScale = 1;
     private const int DefaultRaycastLayers = ~(1 << 2);
     private static int _worldRaycastMask = DefaultRaycastLayers;
@@ -85,20 +85,20 @@ public static class BloodSystem
     {
         if (preset == PerformancePreset.PCVR_HIGH)
         {
-            _atlasSize = 1024;
-            _maxDecals = 360;
-            _maxWounds = 28;
-            _maxRuns = 36;
-            _maxParticles = 520;
+            _atlasSize = 512;
+            _maxDecals = 320;
+            _maxWounds = 24;
+            _maxRuns = 28;
+            _maxParticles = 440;
             _sprayScale = 2;
         }
         else
         {
-            _atlasSize = 512;
-            _maxDecals = 160;
-            _maxWounds = 18;
-            _maxRuns = 16;
-            _maxParticles = 260;
+            _atlasSize = 256;
+            _maxDecals = 140;
+            _maxWounds = 16;
+            _maxRuns = 12;
+            _maxParticles = 220;
             _sprayScale = 1;
         }
 
@@ -925,6 +925,8 @@ public static class BloodSystem
             return;
 
         ProceduralBloodAssets.EnsureInitialized(_atlasSize);
+        if (ProceduralBloodAssets.DecalMaterial == null || ProceduralBloodAssets.ParticleMaterial == null)
+            return;
 
         _root = new GameObject("RPR_BloodSystem");
         Object.DontDestroyOnLoad(_root);

@@ -5,8 +5,8 @@ Upgraded `net6.0` MelonLoader 0.6.4 + BoneLib 3.1.0 mod built cleanly from the b
 ## What Was Added
 - **2-Second Backward Stumble (Normal Ragdoll)**: Keeps locomotion active while leaning back and pulsing Bonelab's procedural walking legs (`rbFeet`, `rbKnee`, pelvis/chest torque) for ~2 seconds before falling over. You can still steer during the stumble or press ragdoll again to cancel and recover.
 - **High-Detail Procedural Blood (Quest Standalone Friendly)**:
-  - **1-draw-call batched decal mesh** (`160` max on Quest Standalone, `360` on PCVR High) using a high-resolution `512x512` (Quest) / `1024x1024` (PCVR) 2x2 fBM procedural blood atlas (zero asset bundles)
-  - **Stretched liquid droplet jets** (`ParticleSystemRenderMode.Stretch`) with a crisp `64x64` organic droplet texture instead of low-poly spheres
+  - **1-draw-call batched decal mesh** (`140` max on Quest Standalone, `320` on PCVR High) using a fast `256x256` (Quest) / `512x512` (PCVR) 2x2 organic procedural blood atlas (zero asset bundles, zero load freeze)
+  - **Stretched liquid droplet jets** (`ParticleSystemRenderMode.Stretch`) with a crisp `48x48` organic droplet texture instead of low-poly spheres
   - **Multi-quad splatter clusters** (1 raycast stamps 3–5 layered impact/smear quads in the same draw call)
   - Arterial vs. venous blood oxygenation colors with round-robin wet-to-dried oxidation over time
   - **Wall gravity drip runs** (meandering streaks with a plump tear bead crawling down vertical walls)
