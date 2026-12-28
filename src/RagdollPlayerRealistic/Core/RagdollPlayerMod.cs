@@ -136,6 +136,19 @@ public class RagdollPlayerMod : MelonMod
         RigCrouchController.FixedUpdate(fdt, rig, rig.physicsRig);
     }
 
+    public override void OnLateUpdate()
+    {
+        if (!ModConfig.IsEnabled)
+            return;
+
+        RigManager rig = Player.RigManager;
+        if (!rig || rig.physicsRig == null || rig.activeSeat)
+            return;
+
+        EnsureBodyCache(rig);
+        ProceduralStumbleIK.LateUpdate(Time.deltaTime, rig, _bodyCache);
+    }
+
     public static bool DisableFootstep(FootstepSFX sfx)
     {
         if (!ModConfig.IsEnabled || sfx == null || !_footsteps.Contains(sfx))
@@ -254,7 +267,8 @@ public class RagdollPlayerMod : MelonMod
     public static void HealPlayerInjuries()
     {
         _pendingHits.Clear();
-        StumbleController.Cancel();
+        StumbleController.Cancel(immediate: true);
+        ProceduralStumbleIK.Reset();
         InjuryController.ResetAll(_bodyCache);
         TraumaState.Reset();
         IsModControllingRagdoll = false;
@@ -314,7 +328,8 @@ public class RagdollPlayerMod : MelonMod
             return;
 
         IsModControllingRagdoll = false;
-        StumbleController.Cancel();
+        StumbleController.Cancel(immediate: true);
+        ProceduralStumbleIK.Stop(immediate: true);
         InjuryController.ClearDownState(_bodyCache);
 
         PhysicsRig physicsRig = rig.physicsRig;
@@ -343,7 +358,8 @@ public class RagdollPlayerMod : MelonMod
             _firstHitLogged = false;
             _lastStandUpTapTime = -10f;
             IsModControllingRagdoll = false;
-            StumbleController.Cancel();
+            StumbleController.Cancel(immediate: true);
+            ProceduralStumbleIK.Reset();
             RigCrouchController.Reset();
             InjuryController.ResetAll(_bodyCache);
             TraumaState.Reset();
@@ -376,7 +392,8 @@ public class RagdollPlayerMod : MelonMod
         _pendingHits.Clear();
         _lastStandUpTapTime = -10f;
         IsModControllingRagdoll = false;
-        StumbleController.Cancel();
+        StumbleController.Cancel(immediate: true);
+        ProceduralStumbleIK.Reset();
         RigCrouchController.ClearImmediate();
         InjuryController.ResetAll(_bodyCache);
         TraumaState.Reset();

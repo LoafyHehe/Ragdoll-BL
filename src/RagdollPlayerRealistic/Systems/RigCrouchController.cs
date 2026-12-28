@@ -1,7 +1,5 @@
 using System;
 using System.Collections.Generic;
-using System.Reflection;
-using BoneLib;
 using Il2CppSLZ.Marrow;
 using MelonLoader;
 using UnityEngine;
@@ -9,12 +7,10 @@ using UnityEngine;
 namespace RagdollPlayerRealistic;
 
 /// <summary>
-/// Drives real, firm crouching on BONELAB's PhysicsRig without turning the legs into floppy ragdolls.
-/// 1. Finds the vertical suspension ConfigurableJoints connecting pelvis/knee/feet once per rig
-///    and shifts the upper body's joint anchor upward to lower the player's actual stance &amp; knees.
-/// 2. Optionally mirrors the crouch fraction into RemapRig via one-time cached reflection if exposed
-///    in the installed game patch (gracefully skipped if renamed/stripped).
-/// All offsets are computed relative to cached originals so crouch never drifts and always restores 100%.
+/// Drives temporary physical knee-buckle dips on BONELAB's PhysicsRig during active stumbles
+/// and impact jolts WITHOUT touching RemapRig crouch input or locking native crouching.
+/// When idle, zero writes are performed to joints or RemapRig so thumbstick &amp; physical
+/// HMD crouching work 100% natively.
 /// </summary>
 public static class RigCrouchController
 {
@@ -29,19 +25,15 @@ public static class RigCrouchController
         public bool Overridden;
     }
 
-    private const float MaxCrouchMeters = 0.62f;
+    private const float MaxCrouchMeters = 0.56f;
 
     private static PhysicsRig _cachedRig;
     private static readonly List<SuspensionJoint> _joints = new(8);
     private static float _currentCrouch;
     private static float _targetCrouch;
     private static float _pulseCrouch;
-
-    // One-time cached optional RemapRig crouch field/property (never queried per frame)
-    private static object _remapTarget;
-    private static FieldInfo _remapCrouchField;
-    private static PropertyInfo _remapCrouchProp;
-    private static bool _remapLogged;
+    private static bool _jointsActive;
+    private static bool _firstCrouchLogged;
 
     public static float CurrentCrouch => _currentCrouch;
 
@@ -51,7 +43,7 @@ public static class RigCrouchController
     }
 
     /// <summary>
-    /// Adds a temporary dip (e.g. hurt-leg stride step or knee buckle) that smoothly decays back to base crouch.
+    /// Adds a temporary dip (e.g. hurt-leg stride step or knee buckle) that smoothly decays back to 0.
     /// </summary>
     public static void TriggerDip(float extraMeters)
     {
@@ -63,8 +55,11 @@ public static class RigCrouchController
         _targetCrouch = 0f;
         _pulseCrouch = 0f;
         _currentCrouch = 0f;
-        RestoreAllJoints();
-        WriteRemapCrouch(0f);
+        if (_jointsActive)
+        {
+            RestoreAllJoints();
+            _jointsActive = false;
+        }
     }
 
     public static void Reset()
@@ -72,9 +67,6 @@ public static class RigCrouchController
         ClearImmediate();
         _cachedRig = null;
         _joints.Clear();
-        _remapTarget = null;
-        _remapCrouchField = null;
-        _remapCrouchProp = null;
         _firstCrouchLogged = false;
     }
 
@@ -100,7 +92,6 @@ public static class RigCrouchController
             MelonLogger.Error($"[RPR] RigCrouch cache error: {ex.Message}");
             _joints.Clear();
         }
-        CacheRemapCrouchMember(rig);
     }
 
     public static void FixedUpdate(float fdt, RigManager rig, PhysicsRig physRig)
@@ -110,48 +101,76 @@ public static class RigCrouchController
 
         EnsureCached(rig, physRig);
 
-        // Decay temporary step dip smoothly
+        // Decay temporary step/impact dip quickly back to 0
         if (_pulseCrouch > 0f)
         {
-            _pulseCrouch = Mathf.Max(0f, _pulseCrouch - fdt * 0.95f);
+            _pulseCrouch = Mathf.Max(0f, _pulseCrouch - fdt * 1.45f);
         }
 
-        // Disable joint crouch immediately if the player is fully ragdolled or headshot-down
         bool isRagdolled = physRig.torso != null && physRig.torso.shutdown;
         float desired = (isRagdolled || InjuryController.IsHeadshotDown)
             ? 0f
             : Mathf.Clamp(_targetCrouch + _pulseCrouch, 0f, MaxCrouchMeters);
 
-        float speed = desired > _currentCrouch ? 5.5f : 3.2f;
+        // Fast exit when completely idle — NEVER touch joints or RemapRig so native crouch works freely
+        if (desired <= 0.002f && _currentCrouch <= 0.002f)
+        {
+            _currentCrouch = 0f;
+            if (_jointsActive)
+            {
+                RestoreAllJoints();
+                _jointsActive = false;
+            }
+            return;
+        }
+
+        float speed = desired > _currentCrouch ? 6.0f : 4.2f;
         _currentCrouch = Mathf.MoveTowards(_currentCrouch, desired, speed * fdt);
 
         if (_currentCrouch <= 0.002f)
         {
             _currentCrouch = 0f;
-            RestoreAllJoints();
-            WriteRemapCrouch(0f);
+            if (_jointsActive)
+            {
+                RestoreAllJoints();
+                _jointsActive = false;
+            }
             return;
+        }
+
+        if (!_jointsActive)
+        {
+            // Snapshot the player's current stance anchors (e.g. if they were already crouched!)
+            // right before applying an additive stumble/impact buckle.
+            RefreshOriginals();
+            _jointsActive = true;
         }
 
         if (!_firstCrouchLogged && _currentCrouch > 0.04f)
         {
             _firstCrouchLogged = true;
-            MelonLogger.Msg($"[RPR] First crouch applied: {_currentCrouch:F3}m ({_joints.Count} joints).");
+            MelonLogger.Msg($"[RPR] Stumble/impact crouch dip active: {_currentCrouch:F3}m ({_joints.Count} joints).");
         }
 
         try
         {
             ApplyJointCrouch(_currentCrouch);
-            WriteRemapCrouch(Mathf.Clamp01(_currentCrouch / MaxCrouchMeters));
         }
         catch (Exception ex)
         {
             MelonLogger.Error($"[RPR] RigCrouch update error: {ex.Message}");
             _joints.Clear();
+            _jointsActive = false;
         }
     }
 
-    private static bool _firstCrouchLogged;
+    private static int GetBodyRank(Rigidbody rb, Rigidbody feetRb, Rigidbody kneeRb, Rigidbody pelvisRb)
+    {
+        if (rb == feetRb) return 0;
+        if (rb == kneeRb) return 1;
+        if (rb == pelvisRb) return 2;
+        return -1;
+    }
 
     private static void CacheSuspensionJoints(PhysicsRig physRig)
     {
@@ -176,6 +195,8 @@ public static class RigCrouchController
         if (joints == null)
             return;
 
+        int ownerRank = GetBodyRank(owner, feetRb, kneeRb, pelvisRb);
+
         for (int i = 0; i < joints.Length; i++)
         {
             ConfigurableJoint j = joints[i];
@@ -183,16 +204,16 @@ public static class RigCrouchController
                 continue;
 
             Rigidbody other = j.connectedBody;
-            bool isLowerPair =
-                (owner == pelvisRb && (other == kneeRb || other == feetRb)) ||
-                (owner == kneeRb && (other == pelvisRb || other == feetRb)) ||
-                (owner == feetRb && (other == pelvisRb || other == kneeRb));
-
-            if (!isLowerPair)
+            int otherRank = GetBodyRank(other, feetRb, kneeRb, pelvisRb);
+            if (ownerRank < 0 || otherRank < 0 || ownerRank == otherRank)
                 continue;
 
-            float dy = owner.position.y - other.position.y;
-            bool shiftSelf = dy >= 0f;
+            // Only modify the upper suspension joint directly connected to Pelvis so we never push Feet into the floor
+            bool involvesPelvis = owner == pelvisRb || other == pelvisRb;
+            if (!involvesPelvis)
+                continue;
+
+            bool shiftSelf = ownerRank > otherRank;
 
             _joints.Add(new SuspensionJoint
             {
@@ -205,6 +226,21 @@ public static class RigCrouchController
                 Overridden = false
             });
             MelonLogger.Msg($"[RPR] RigCrouch joint: {owner.name} -> {other.name} (shiftSelf={shiftSelf})");
+        }
+    }
+
+    private static void RefreshOriginals()
+    {
+        for (int i = 0; i < _joints.Count; i++)
+        {
+            SuspensionJoint s = _joints[i];
+            if (s.Joint == null || s.Overridden)
+                continue;
+
+            s.OriginalAnchor = s.Joint.anchor;
+            s.OriginalConnectedAnchor = s.Joint.connectedAnchor;
+            s.OriginalAutoConfigure = s.Joint.autoConfigureConnectedAnchor;
+            _joints[i] = s;
         }
     }
 
@@ -221,7 +257,6 @@ public static class RigCrouchController
 
             if (s.ShiftSelfAnchor)
             {
-                // Joint sits on the upper body: shifting anchor UP pulls upper body DOWN into a crouch
                 Vector3 upLocal = s.Joint.transform.InverseTransformDirection(Vector3.up);
                 Vector3 target = s.OriginalAnchor + upLocal * crouchMeters;
                 if (IsFinite(target))
@@ -229,7 +264,6 @@ public static class RigCrouchController
             }
             else
             {
-                // Joint sits on feet/knee connected up to pelvis: shifting connectedAnchor UP pulls pelvis DOWN
                 if (!s.Overridden)
                     s.Joint.autoConfigureConnectedAnchor = false;
                 Vector3 upLocal = s.ConnectedBody.transform.InverseTransformDirection(Vector3.up);
@@ -279,74 +313,5 @@ public static class RigCrouchController
     private static bool IsFinite(Vector3 v)
     {
         return float.IsFinite(v.x) && float.IsFinite(v.y) && float.IsFinite(v.z);
-    }
-
-    private static void CacheRemapCrouchMember(RigManager rig)
-    {
-        _remapTarget = null;
-        _remapCrouchField = null;
-        _remapCrouchProp = null;
-
-        try
-        {
-            object remap = rig != null ? Player.RemapRig : null;
-            if (remap == null)
-                return;
-
-            Type t = remap.GetType();
-            const BindingFlags flags = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
-            string[] candidates = { "_crouch", "crouch", "_crouchTarget", "crouchTarget", "_virtualCrouch", "virtualCrouch" };
-
-            for (int i = 0; i < candidates.Length; i++)
-            {
-                PropertyInfo prop = t.GetProperty(candidates[i], flags);
-                if (prop != null && prop.PropertyType == typeof(float) && prop.CanWrite)
-                {
-                    _remapTarget = remap;
-                    _remapCrouchProp = prop;
-                    if (!_remapLogged)
-                    {
-                        _remapLogged = true;
-                        MelonLogger.Msg($"[RagdollPlayerRealistic] Linked RemapRig crouch property: {prop.Name}");
-                    }
-                    return;
-                }
-
-                FieldInfo field = t.GetField(candidates[i], flags);
-                if (field != null && field.FieldType == typeof(float))
-                {
-                    _remapTarget = remap;
-                    _remapCrouchField = field;
-                    if (!_remapLogged)
-                    {
-                        _remapLogged = true;
-                        MelonLogger.Msg($"[RagdollPlayerRealistic] Linked RemapRig crouch field: {field.Name}");
-                    }
-                    return;
-                }
-            }
-        }
-        catch
-        {
-            // Joint suspension crouch continues working even if RemapRig hides internal fields
-        }
-    }
-
-    private static void WriteRemapCrouch(float crouch01)
-    {
-        if (_remapTarget == null)
-            return;
-
-        try
-        {
-            if (_remapCrouchProp != null)
-                _remapCrouchProp.SetValue(_remapTarget, crouch01);
-            else if (_remapCrouchField != null)
-                _remapCrouchField.SetValue(_remapTarget, crouch01);
-        }
-        catch
-        {
-            _remapTarget = null;
-        }
     }
 }

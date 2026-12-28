@@ -152,6 +152,7 @@ public static class InjuryController
         _legHealTimer = 0f;
 
         RigCrouchController.ClearImmediate();
+        ProceduralStumbleIK.Reset();
         bodies?.RestoreDrags();
     }
 
@@ -160,6 +161,7 @@ public static class InjuryController
         IsHeadshotDown = false;
         _headshotCurlTimer = 0f;
         RigCrouchController.ClearImmediate();
+        ProceduralStumbleIK.Stop(immediate: true);
         bodies?.RestoreDrags();
     }
 
@@ -283,22 +285,10 @@ public static class InjuryController
             UpdateChestClutch(physRig, bodies);
         }
 
-        // 3. Drive smooth base crouch height when not actively stumbling
+        // 3. Keep base joint crouch at 0 when not stumbling so native thumbstick/physical crouch always works
         if (!StumbleController.IsStumbling)
         {
-            float baseCrouch = 0f;
-            if (BothLegsInjured)
-                baseCrouch = 0.34f;
-            else if (HasInjuredLeg)
-                baseCrouch = 0.16f;
-
-            if (_chestClutchTimer > 0f)
-            {
-                float chestCrouch = 0.24f * Mathf.Clamp01(_chestClutchTimer / 1.5f);
-                if (chestCrouch > baseCrouch) baseCrouch = chestCrouch;
-            }
-
-            RigCrouchController.SetBaseTarget(baseCrouch);
+            RigCrouchController.SetBaseTarget(0f);
         }
 
         // 4. Leg injury: crouched limp drag & knee-drop stumble-overs (legs stay firm!)
@@ -394,7 +384,7 @@ public static class InjuryController
 
     private static void TriggerHeadShot(RigManager rig, PhysicsRig physRig, RigBodyCache bodies, Vector3 dir)
     {
-        StumbleController.Cancel();
+        StumbleController.Cancel(immediate: true);
         RigCrouchController.ClearImmediate();
         _chestClutchTimer = 0f;
 

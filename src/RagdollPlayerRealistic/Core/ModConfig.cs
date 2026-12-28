@@ -138,7 +138,7 @@ public static class ModConfig
         _modeEl = root.CreateEnum("Fall Mode", Color.cyan, Mode, v => SaveEnum(PrefMode, v, x => Mode = x));
 
         Page stumblePage = root.CreatePage("Stumble & Injuries", new Color(1f, 0.55f, 0.2f));
-        _stumbleEl = stumblePage.CreateBool("2s Crouched Stumble", Color.yellow, RealisticStumble, v => Save(PrefRealisticStumble, v, x => RealisticStumble = x));
+        _stumbleEl = stumblePage.CreateBool("Procedural IK Stumble", Color.yellow, RealisticStumble, v => Save(PrefRealisticStumble, v, x => RealisticStumble = x));
         _stumbleDurEl = stumblePage.CreateFloat("Stumble Time (s)", Color.white, StumbleDuration, 0.25f, 0.5f, 4.0f, v => Save(PrefStumbleDuration, v, x => StumbleDuration = x));
         _injuriesEl = stumblePage.CreateBool("Locational Injuries", Color.yellow, LocationalInjuries, v => Save(PrefLocationalInjuries, v, x => LocationalInjuries = x));
         _chestHoldEl = stumblePage.CreateFloat("Chest Clutch Time (s)", Color.white, ChestHoldDuration, 0.5f, 1.0f, 10.0f, v => Save(PrefChestHoldDuration, v, x => ChestHoldDuration = x));
