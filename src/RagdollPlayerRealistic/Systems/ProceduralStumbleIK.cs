@@ -326,15 +326,12 @@ public static class ProceduralStumbleIK
             if (anim.m_chest != null)
                 anim.m_chest.rotation = Quaternion.Slerp(svChestRot, leanRot * svChestRot, 0.65f * w);
 
-            // Solve Two-Bone Law-of-Cosines IK onto AnimationRig's leg transforms
-            Vector3 leftPole = (torsoFwd - torsoRight * 0.24f + Vector3.up * 0.14f).normalized;
-            Vector3 rightPole = (torsoFwd + torsoRight * 0.24f + Vector3.up * 0.14f).normalized;
+            // Solve Two-Bone Law-of-Cosines IK onto AnimationRig's leg transforms (pure planar swing, zero axial twist flip!)
+            Vector3 leftPole = (torsoFwd - torsoRight * 0.22f + Vector3.up * 0.14f).normalized;
+            Vector3 rightPole = (torsoFwd + torsoRight * 0.22f + Vector3.up * 0.14f).normalized;
 
-            SolveTwoBoneIK(anim.m_hipLf, anim.m_kneeLf, anim.m_footLf, leftFootTarget, leftPole, w);
-            SolveTwoBoneIK(anim.m_hipRt, anim.m_kneeRt, anim.m_footRt, rightFootTarget, rightPole, w);
-
-            AlignFoot(anim.m_footLf, _swingLeg == 0 ? _swingTargetNormal : _leftFootNormal, torsoFwd, _swingLeg == 0 ? _swingProgress : 1f, w);
-            AlignFoot(anim.m_footRt, _swingLeg == 1 ? _swingTargetNormal : _rightFootNormal, torsoFwd, _swingLeg == 1 ? _swingProgress : 1f, w);
+            SolveTwoBoneIK(anim.m_hipLf, anim.m_kneeLf, anim.m_footLf, anim.m_kneeLf.rotation, anim.m_footLf.rotation, leftFootTarget, leftPole, torsoFwd, _swingLeg == 0 ? _swingTargetNormal : _leftFootNormal, _swingLeg == 0 ? _swingProgress : 1f, w);
+            SolveTwoBoneIK(anim.m_hipRt, anim.m_kneeRt, anim.m_footRt, anim.m_kneeRt.rotation, anim.m_footRt.rotation, rightFootTarget, rightPole, torsoFwd, _swingLeg == 1 ? _swingTargetNormal : _rightFootNormal, _swingLeg == 1 ? _swingProgress : 1f, w);
 
             // Feed those exact procedural IK targets into BONELAB's PhysLimb & PhysTorso ConfigurableJoint Servos!
             physRig.legLf?.UpdateLimbTargets(anim.m_pelvis, anim.m_hipLf, anim.m_kneeLf, anim.m_footLf, fdt);
@@ -399,21 +396,23 @@ public static class ProceduralStumbleIK
         float w,
         float fdt)
     {
-        // Assist the swinging physical foot rigidbody toward its parabolic IK step trajectory
+        // Assist the swinging physical foot rigidbody gently toward its parabolic IK step trajectory
         if (_swingLeg == 0 && physRig.legLf != null && physRig.legLf.rbEnd != null && !physRig.legLf.rbEnd.isKinematic)
         {
             Vector3 err = leftFootTarget - physRig.legLf.rbEnd.position;
-            if (err.sqrMagnitude < 2.25f)
+            if (err.sqrMagnitude < 1.5f)
             {
-                physRig.legLf.rbEnd.AddForce(err * (34f * w) - physRig.legLf.rbEnd.velocity * (3.2f * w), ForceMode.Acceleration);
+                Vector3 accel = Vector3.ClampMagnitude(err * 22f - physRig.legLf.rbEnd.velocity * 2.5f, 12f) * w;
+                physRig.legLf.rbEnd.AddForce(accel, ForceMode.Acceleration);
             }
         }
         else if (_swingLeg == 1 && physRig.legRt != null && physRig.legRt.rbEnd != null && !physRig.legRt.rbEnd.isKinematic)
         {
             Vector3 err = rightFootTarget - physRig.legRt.rbEnd.position;
-            if (err.sqrMagnitude < 2.25f)
+            if (err.sqrMagnitude < 1.5f)
             {
-                physRig.legRt.rbEnd.AddForce(err * (34f * w) - physRig.legRt.rbEnd.velocity * (3.2f * w), ForceMode.Acceleration);
+                Vector3 accel = Vector3.ClampMagnitude(err * 22f - physRig.legRt.rbEnd.velocity * 2.5f, 12f) * w;
+                physRig.legRt.rbEnd.AddForce(accel, ForceMode.Acceleration);
             }
         }
 
@@ -468,7 +467,7 @@ public static class ProceduralStumbleIK
                 + torsoFwd * (reachScale * (0.26f + 0.22f * c))
                 + Vector3.up * (reachScale * (0.10f + 0.25f * s));
             Vector3 elbowPole = (-torsoFwd * 0.85f - torsoRight * 0.55f + Vector3.down * 0.25f).normalized;
-            SolveTwoBoneIK(art.artUpperArmLf, art.artLowerArmLf, art.artHandLf, target, elbowPole, weight);
+            SolveTwoBoneIK(art.artUpperArmLf, art.artLowerArmLf, art.artHandLf, art.artLowerArmLf.rotation, art.artHandLf.rotation, target, elbowPole, torsoFwd, Vector3.up, 1f, weight, alignEndToGround: false);
         }
 
         if (rightFree && art.artUpperArmRt != null && art.artLowerArmRt != null && art.artHandRt != null)
@@ -480,10 +479,14 @@ public static class ProceduralStumbleIK
                 + torsoFwd * (reachScale * (0.26f + 0.22f * c))
                 + Vector3.up * (reachScale * (0.10f + 0.25f * s));
             Vector3 elbowPole = (-torsoFwd * 0.85f + torsoRight * 0.55f + Vector3.down * 0.25f).normalized;
-            SolveTwoBoneIK(art.artUpperArmRt, art.artLowerArmRt, art.artHandRt, target, elbowPole, weight);
+            SolveTwoBoneIK(art.artUpperArmRt, art.artLowerArmRt, art.artHandRt, art.artLowerArmRt.rotation, art.artHandRt.rotation, target, elbowPole, torsoFwd, Vector3.up, 1f, weight, alignEndToGround: false);
         }
     }
 
+    /// <summary>
+    /// Twist-free sagittal knee-flexion limp on ArtRig: bends thigh/knee/ankle cleanly around torsoRight
+    /// without ever introducing axial bone twist (compatible with twist helper bones on any custom avatar).
+    /// </summary>
     private static void SolveArtLimpIK(float dt, ArtRig art, PhysicsRig physRig)
     {
         if (art.artHips == null ||
@@ -499,24 +502,18 @@ public static class ProceduralStumbleIK
         if (torsoRight.sqrMagnitude < 0.001f)
             torsoRight = Vector3.right;
 
-        float limpIntensity = InjuryController.BothLegsInjured ? 0.84f : 0.62f;
+        float limpIntensity = InjuryController.BothLegsInjured ? 1.0f : 0.72f;
         bool hurtLeft = InjuryController.LeftLegWounds > InjuryController.RightLegWounds;
         bool hurtRight = InjuryController.RightLegWounds >= InjuryController.LeftLegWounds && InjuryController.RightLegWounds > 0;
 
         if (speed < 0.20f)
         {
+            // Subtle idle knee-favoring bend on the wounded leg (zero axial twist!)
+            float idleBend = 14f * limpIntensity;
             if (hurtLeft)
-            {
-                Vector3 footTarget = art.artFootLf.position + Vector3.up * 0.04f + torsoFwd * 0.045f;
-                Vector3 pole = (torsoFwd - torsoRight * 0.18f).normalized;
-                SolveTwoBoneIK(art.artUpperLegLf, art.artLowerLegLf, art.artFootLf, footTarget, pole, 0.42f * limpIntensity);
-            }
+                ApplySagittalLegFlex(art.artUpperLegLf, art.artLowerLegLf, art.artFootLf, torsoRight, hipFwdDeg: idleBend * 0.75f, kneeBackDeg: idleBend * 1.45f);
             if (hurtRight)
-            {
-                Vector3 footTarget = art.artFootRt.position + Vector3.up * 0.04f + torsoFwd * 0.045f;
-                Vector3 pole = (torsoFwd + torsoRight * 0.18f).normalized;
-                SolveTwoBoneIK(art.artUpperLegRt, art.artLowerLegRt, art.artFootRt, footTarget, pole, 0.42f * limpIntensity);
-            }
+                ApplySagittalLegFlex(art.artUpperLegRt, art.artLowerLegRt, art.artFootRt, torsoRight, hipFwdDeg: idleBend * 0.75f, kneeBackDeg: idleBend * 1.45f);
             return;
         }
 
@@ -524,22 +521,39 @@ public static class ProceduralStumbleIK
         float hitch = Mathf.Max(0f, Mathf.Sin(_limpCycle));
         float hurtSideSign = hurtLeft && !hurtRight ? -1f : (hurtRight && !hurtLeft ? 1f : Mathf.Sign(Mathf.Cos(_limpCycle)));
 
-        art.artHips.position += Vector3.down * (hitch * 0.06f * limpIntensity) + torsoRight * (hurtSideSign * hitch * 0.045f * limpIntensity);
+        art.artHips.position += Vector3.down * (hitch * 0.055f * limpIntensity) + torsoRight * (hurtSideSign * hitch * 0.04f * limpIntensity);
         if (art.artSpine != null)
-            art.artSpine.rotation = Quaternion.AngleAxis(-hurtSideSign * hitch * 7.0f * limpIntensity, torsoFwd) * art.artSpine.rotation;
+            art.artSpine.rotation = Quaternion.AngleAxis(-hurtSideSign * hitch * 6.5f * limpIntensity, torsoFwd) * art.artSpine.rotation;
 
+        float strideFlex = (8f + hitch * 18f) * limpIntensity;
         if (hurtLeft)
-        {
-            Vector3 pole = (torsoFwd - torsoRight * 0.22f).normalized;
-            Vector3 footTarget = art.artFootLf.position + Vector3.up * (hitch * 0.045f);
-            SolveTwoBoneIK(art.artUpperLegLf, art.artLowerLegLf, art.artFootLf, footTarget, pole, 0.68f * limpIntensity);
-        }
+            ApplySagittalLegFlex(art.artUpperLegLf, art.artLowerLegLf, art.artFootLf, torsoRight, hipFwdDeg: strideFlex * 0.75f, kneeBackDeg: strideFlex * 1.50f);
         if (hurtRight)
-        {
-            Vector3 pole = (torsoFwd + torsoRight * 0.22f).normalized;
-            Vector3 footTarget = art.artFootRt.position + Vector3.up * (hitch * 0.045f);
-            SolveTwoBoneIK(art.artUpperLegRt, art.artLowerLegRt, art.artFootRt, footTarget, pole, 0.68f * limpIntensity);
-        }
+            ApplySagittalLegFlex(art.artUpperLegRt, art.artLowerLegRt, art.artFootRt, torsoRight, hipFwdDeg: strideFlex * 0.75f, kneeBackDeg: strideFlex * 1.50f);
+    }
+
+    private static void ApplySagittalLegFlex(
+        Transform upper,
+        Transform lower,
+        Transform foot,
+        Vector3 torsoRight,
+        float hipFwdDeg,
+        float kneeBackDeg)
+    {
+        if (upper == null || lower == null || foot == null)
+            return;
+
+        // Rotating thigh forward (negative around torsoRight) raises knee;
+        // rotating shin backward (positive around torsoRight) bends knee relative to thigh!
+        Quaternion thighRot = Quaternion.AngleAxis(-hipFwdDeg, torsoRight);
+        upper.rotation = thighRot * upper.rotation;
+
+        Quaternion kneeFlex = Quaternion.AngleAxis(kneeBackDeg, torsoRight);
+        lower.rotation = kneeFlex * lower.rotation;
+
+        // Net world tilt inherited by foot is (kneeBackDeg - hipFwdDeg); undo 90% so sole stays flat
+        float netFootTilt = kneeBackDeg - hipFwdDeg;
+        foot.rotation = Quaternion.AngleAxis(-netFootTilt * 0.90f, torsoRight) * foot.rotation;
     }
 
     private static void UpdateSteppingState(float dt, RigManager rig, PhysicsRig physRig, float progress)
@@ -629,13 +643,24 @@ public static class ProceduralStumbleIK
         _swingTargetNormal = normal;
     }
 
+    /// <summary>
+    /// Twist-free analytical Two-Bone Law-of-Cosines IK solver.
+    /// Uses shortest-arc swing ONLY (never applies arbitrary axial twist that can flip legs 180 deg)
+    /// and aligns end-effector ground orientation relative to world up delta instead of bone local axes.
+    /// </summary>
     private static void SolveTwoBoneIK(
         Transform upper,
         Transform lower,
         Transform end,
+        Quaternion lowerOrigRot,
+        Quaternion endOrigRot,
         Vector3 targetPos,
         Vector3 poleDir,
-        float weight)
+        Vector3 torsoFwd,
+        Vector3 groundNormal,
+        float swingProgress,
+        float weight,
+        bool alignEndToGround = true)
     {
         if (weight <= 0.001f || upper == null || lower == null || end == null)
             return;
@@ -658,7 +683,7 @@ public static class ProceduralStumbleIK
         if (rawDist < 0.001f || !IsFinite(at))
             return;
 
-        float minDist = Mathf.Abs(len1 - len2) + 0.025f;
+        float minDist = Mathf.Max(Mathf.Abs(len1 - len2) + 0.04f, (len1 + len2) * 0.42f);
         float maxDist = (len1 + len2) * 0.992f;
         float dist = Mathf.Clamp(rawDist, minDist, maxDist);
         Vector3 dirAT = at / rawDist;
@@ -681,26 +706,10 @@ public static class ProceduralStumbleIK
         Vector3 dirBCTarget = (pCTarget - pBTarget).normalized;
 
         Vector3 curAB = ab / len1;
-        Vector3 curBC = bc / len2;
 
         Quaternion upperOrigRot = upper.rotation;
-        Quaternion lowerOrigRot = lower.rotation;
-
         Quaternion upperSwing = Quaternion.FromToRotation(curAB, dirABTarget);
         Quaternion upperTargetRot = upperSwing * upperOrigRot;
-
-        Vector3 curApex = curAB - curBC;
-        if (curApex.sqrMagnitude > 0.015f)
-        {
-            Vector3 rotatedApex = upperSwing * curApex;
-            Vector3 curApexProj = Vector3.ProjectOnPlane(rotatedApex, dirABTarget);
-            Vector3 desiredApexProj = Vector3.ProjectOnPlane(dirABTarget - dirBCTarget, dirABTarget);
-            if (curApexProj.sqrMagnitude > 0.002f && desiredApexProj.sqrMagnitude > 0.002f)
-            {
-                Quaternion twist = Quaternion.FromToRotation(curApexProj.normalized, desiredApexProj.normalized);
-                upperTargetRot = twist * upperTargetRot;
-            }
-        }
 
         if (IsFinite(upperTargetRot))
             upper.rotation = Quaternion.Slerp(upperOrigRot, upperTargetRot, weight);
@@ -714,32 +723,27 @@ public static class ProceduralStumbleIK
             if (IsFinite(lowerTargetRot))
                 lower.rotation = Quaternion.Slerp(lowerOrigRot, lowerTargetRot, weight);
         }
-    }
 
-    private static void AlignFoot(
-        Transform foot,
-        Vector3 groundNormal,
-        Vector3 torsoFwd,
-        float swingProgress,
-        float weight)
-    {
-        if (foot == null || weight <= 0.001f)
-            return;
-
-        Vector3 up = groundNormal.sqrMagnitude > 0.1f ? groundNormal.normalized : Vector3.up;
-        Quaternion alignUp = Quaternion.FromToRotation(foot.up, up);
-        Quaternion targetRot = alignUp * foot.rotation;
-
-        if (swingProgress < 1f)
+        if (alignEndToGround)
         {
-            float droopDeg = Mathf.Sin(Mathf.Clamp01(swingProgress) * Mathf.PI) * 26f;
-            Vector3 right = Vector3.Cross(up, torsoFwd).normalized;
-            if (right.sqrMagnitude > 0.01f)
-                targetRot = Quaternion.AngleAxis(droopDeg, right) * targetRot;
-        }
+            // Keep foot sole aligned to world ground normal by undoing only the lower-leg tilt relative to world up!
+            Quaternion netLowerChange = lower.rotation * Quaternion.Inverse(lowerOrigRot);
+            Vector3 tiltedUp = netLowerChange * Vector3.up;
+            Vector3 upTarget = groundNormal.sqrMagnitude > 0.1f ? groundNormal.normalized : Vector3.up;
+            Quaternion counterTilt = Quaternion.FromToRotation(tiltedUp, upTarget);
+            Quaternion targetEndRot = counterTilt * end.rotation;
 
-        if (IsFinite(targetRot))
-            foot.rotation = Quaternion.Slerp(foot.rotation, targetRot, weight * 0.72f);
+            if (swingProgress < 1f)
+            {
+                float droopDeg = Mathf.Sin(Mathf.Clamp01(swingProgress) * Mathf.PI) * 22f;
+                Vector3 right = Vector3.Cross(upTarget, torsoFwd).normalized;
+                if (right.sqrMagnitude > 0.01f)
+                    targetEndRot = Quaternion.AngleAxis(droopDeg, right) * targetEndRot;
+            }
+
+            if (IsFinite(targetEndRot))
+                end.rotation = Quaternion.Slerp(endOrigRot, targetEndRot, weight * 0.85f);
+        }
     }
 
     private static Vector3 EvaluateSwingArc(Vector3 start, Vector3 end, float t, float height)
