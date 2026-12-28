@@ -136,19 +136,6 @@ public class RagdollPlayerMod : MelonMod
         RigCrouchController.FixedUpdate(fdt, rig, rig.physicsRig);
     }
 
-    public override void OnLateUpdate()
-    {
-        if (!ModConfig.IsEnabled)
-            return;
-
-        RigManager rig = Player.RigManager;
-        if (!rig || rig.physicsRig == null || rig.activeSeat)
-            return;
-
-        EnsureBodyCache(rig);
-        ProceduralStumbleIK.LateUpdate(Time.deltaTime, rig, _bodyCache);
-    }
-
     public static bool DisableFootstep(FootstepSFX sfx)
     {
         if (!ModConfig.IsEnabled || sfx == null || !_footsteps.Contains(sfx))
@@ -342,6 +329,8 @@ public class RagdollPlayerMod : MelonMod
 
         physicsRig.TurnOnRig();
         physicsRig.UnRagdollRig();
+        physicsRig.KinematicLegs();
+        ProceduralStumbleIK.RestoreDrives(physicsRig);
 
         Vector3 position = pelvis.position;
         Quaternion rotation = pelvis.rotation;

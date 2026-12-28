@@ -6,38 +6,30 @@ using UnityEngine;
 namespace RagdollPlayerRealistic;
 
 /// <summary>
-/// Purely procedural Inverse Kinematics (IK) stumble, dynamic capture-point stepping,
-/// terrain-raycast foot placement, knee-buckle pelvis solver, windmill balance arms IK,
-/// and asymmetric injured-leg limp IK for BONELAB Humanoid avatars.
-/// Runs in OnLateUpdate() after Animator/HeptaRig so leg &amp; arm targets never get
-/// overridden by baked animations, while remaining 100% additive/non-blocking to native crouch.
+/// True Euphoria-style active-ragdoll + procedural Inverse Kinematics (IK) stumble system.
+///
+/// Architecture built directly from BONELAB Patch 6 Quest (Il2CppSLZ.Marrow):
+/// 1. Physics FixedUpdate Pass (via PhysicsRig.OnFixedUpdate Postfix):
+///    - Evaluates real-time Capture-Point balance &amp; terrain-raycasted backward footsteps.
+///    - Solves analytical Two-Bone Law-of-Cosines IK on AnimationRig leg/spine targets,
+///      feeds them into PhysLimb.UpdateLimbTargets() &amp; PhysTorso.UpdateSpineTargets(),
+///      then restores AnimationRig so nothing leaks into native systems.
+///    - Modulates PhysLimb.UpdateLimbDrives() &amp; PhysTorso.UpdateSpineDrives() servo springs
+///      so physical legs flex, stumble, catch weight, and collide with world obstacles.
+///    - Adds physical foot-lift &amp; arm-windmill assist impulses on free rigidbodies.
+/// 2. Visual ArtRig Pass (via ArtRig.ArtOutputLateUpdate Postfix):
+///    - Runs guaranteed AFTER BONELAB's ArtRig maps PhysicsRig -> Avatar.
+///    - During stumbles: preserves the true PhysX leg motion while adding subtle free-arm
+///      windmill polish and VR head stabilization.
+///    - During injured-leg limping: drives gentle asymmetric Two-Bone IK limp directly on
+///      ArtRig bones without interfering with native crouching or locomotion.
 /// </summary>
 public static class ProceduralStumbleIK
 {
     private static RigManager _cachedRig;
-    private static Animator _animator;
     private static int _worldRaycastMask = ~0;
-
-    // Cached Humanoid skeleton transforms (resolved once per avatar)
-    private static Transform _hips;
-    private static Transform _spine;
-    private static Transform _chest;
-    private static Transform _head;
-    private static Transform _lUpperLeg;
-    private static Transform _lLowerLeg;
-    private static Transform _lFoot;
-    private static Transform _rUpperLeg;
-    private static Transform _rLowerLeg;
-    private static Transform _rFoot;
-    private static Transform _lUpperArm;
-    private static Transform _lLowerArm;
-    private static Transform _lHand;
-    private static Transform _rUpperArm;
-    private static Transform _rLowerArm;
-    private static Transform _rHand;
-    private static bool _hasValidLegs;
-    private static bool _hasValidArms;
     private static float _restLegLength = 0.86f;
+    private static bool _drivesWeakened;
 
     // Active stumble IK state
     private static bool _stumbleActive;
@@ -49,7 +41,7 @@ public static class ProceduralStumbleIK
     private static float _blendWeight;
     private static float _targetBlendWeight;
 
-    // Capture-point dynamic foot state
+    // Capture-point dynamic stepping state
     private static bool _feetInitialized;
     private static Vector3 _leftFootPos;
     private static Vector3 _rightFootPos;
@@ -79,7 +71,8 @@ public static class ProceduralStumbleIK
         _swingLeg = -1;
         _swingProgress = 1f;
         _pendingFootPlantEvent = -1;
-        ClearBoneCache();
+        _drivesWeakened = false;
+        _cachedRig = null;
     }
 
     public static void Begin(
@@ -89,7 +82,7 @@ public static class ProceduralStumbleIK
         float duration,
         bool isBriefLegStumble)
     {
-        EnsureBound(rig);
+        EnsureCached(rig);
 
         Vector3 flat = Vector3.ProjectOnPlane(stumbleDir, Vector3.up);
         _stumbleDir = flat.sqrMagnitude > 0.001f ? flat.normalized : Vector3.back;
@@ -99,14 +92,13 @@ public static class ProceduralStumbleIK
         _briefTripMode = isBriefLegStumble;
         _stumbleActive = true;
         _targetBlendWeight = 1f;
-        _blendWeight = Mathf.Max(_blendWeight, 0.25f);
+        _blendWeight = Mathf.Max(_blendWeight, 0.35f);
         _pendingFootPlantEvent = -1;
         _armFlailPhase = UnityEngine.Random.Range(0f, Mathf.PI * 2f);
 
-        InitializeFeetFromAvatar(rig);
+        InitializeFeetFromRig(rig);
         if (_feetInitialized)
         {
-            // Kick off immediate first recovery step on the trailing / side-weighted leg
             int firstLeg = _lateralSign < 0f ? 0 : 1;
             StartStep(rig, firstLeg, progress: 0f);
         }
@@ -119,24 +111,41 @@ public static class ProceduralStumbleIK
             _stumbleDir = flat.normalized;
     }
 
-    public static void Stop(bool immediate)
+    public static void Stop(bool immediate, PhysicsRig physRig = null)
     {
         _stumbleActive = false;
         _targetBlendWeight = 0f;
         _pendingFootPlantEvent = -1;
+
         if (immediate)
         {
             _blendWeight = 0f;
             _feetInitialized = false;
             _swingLeg = -1;
             _swingProgress = 1f;
+            if (physRig != null && _drivesWeakened)
+                RestoreDrives(physRig);
         }
     }
 
-    /// <summary>
-    /// Consumed by StumbleController.FixedUpdate so physical rbFeet lurches &amp; haptics
-    /// fire on the exact frame the procedural IK foot touches down.
-    /// </summary>
+    public static void RestoreDrives(PhysicsRig physRig)
+    {
+        _drivesWeakened = false;
+        if (physRig == null)
+            return;
+
+        try
+        {
+            physRig.legLf?.UpdateLimbDrives(1f, 1f, 1f);
+            physRig.legRt?.UpdateLimbDrives(1f, 1f, 1f);
+            physRig.torso?.UpdateSpineDrives(1f, 1f, 1f);
+        }
+        catch
+        {
+            // Ignore destroyed rig on level swap
+        }
+    }
+
     public static bool ConsumeStepPlantedEvent(out int footSide)
     {
         if (_pendingFootPlantEvent >= 0)
@@ -149,57 +158,53 @@ public static class ProceduralStumbleIK
         return false;
     }
 
-    public static void LateUpdate(float dt, RigManager rig, RigBodyCache bodies)
+    /// <summary>
+    /// Runs inside PhysicsRig.OnFixedUpdate Postfix.
+    /// Drives real PhysLimb &amp; PhysTorso Servo muscles toward procedural Capture-Point IK steps
+    /// with weakened Euphoria joint springs so the physics body collides, buckles, and catches itself.
+    /// </summary>
+    public static void OnPhysicsFixedUpdate(RigManager rig, PhysicsRig physRig, float fdt)
     {
-        if (dt <= 0f || rig == null || rig.physicsRig == null)
+        if (rig == null || physRig == null || fdt <= 0f)
             return;
 
-        PhysicsRig physRig = rig.physicsRig;
         bool isRagdolled = (physRig.torso != null && physRig.torso.shutdown) || InjuryController.IsHeadshotDown;
         if (isRagdolled)
         {
-            if (_blendWeight > 0f || _stumbleActive)
+            if (_stumbleActive || _blendWeight > 0f)
                 Stop(immediate: true);
+            _drivesWeakened = false;
             return;
         }
 
-        EnsureBound(rig);
-        if (!_hasValidLegs)
+        if (!_stumbleActive && _blendWeight <= 0.002f)
+        {
+            if (_drivesWeakened)
+                RestoreDrives(physRig);
             return;
+        }
+
+        EnsureCached(rig);
 
         if (_stumbleActive)
         {
-            _stumbleElapsed += dt;
-            _blendWeight = Mathf.MoveTowards(_blendWeight, _targetBlendWeight, dt * 11f);
-            SolveProceduralStumble(dt, rig, physRig);
-            return;
+            _stumbleElapsed += fdt;
+            _blendWeight = Mathf.MoveTowards(_blendWeight, _targetBlendWeight, fdt * 10f);
         }
-
-        // Smooth blend-out after a brief leg trip finishes
-        if (_blendWeight > 0.002f)
+        else
         {
-            _blendWeight = Mathf.MoveTowards(_blendWeight, 0f, dt * 5.2f);
+            _blendWeight = Mathf.MoveTowards(_blendWeight, 0f, fdt * 5.5f);
             if (_blendWeight <= 0.002f)
             {
                 _blendWeight = 0f;
                 _feetInitialized = false;
+                RestoreDrives(physRig);
                 return;
             }
-            SolveProceduralStumble(dt, rig, physRig);
-            return;
         }
 
-        // Subtle procedural asymmetric limp IK when legs are wounded (never overrides manual crouch!)
-        if (ModConfig.LocationalInjuries && InjuryController.HasInjuredLeg)
-        {
-            SolveProceduralLimp(dt, physRig);
-        }
-    }
-
-    private static void SolveProceduralStumble(float dt, RigManager rig, PhysicsRig physRig)
-    {
         if (!_feetInitialized)
-            InitializeFeetFromAvatar(rig);
+            InitializeFeetFromRig(rig);
         if (!_feetInitialized)
             return;
 
@@ -211,10 +216,9 @@ public static class ProceduralStumbleIK
         if (torsoRight.sqrMagnitude < 0.001f)
             torsoRight = Vector3.right;
 
-        // 1. Advance active foot swing & check capture-point stability to trigger next backward step
-        UpdateSteppingState(dt, rig, physRig, torsoRight, progress);
+        // 1. Advance dynamic capture-point stepping
+        UpdateSteppingState(fdt, rig, physRig, progress);
 
-        // Current dynamic foot world positions (stance = planted, swing = parabolic arc)
         Vector3 curLeftFoot = _leftFootPos;
         Vector3 curRightFoot = _rightFootPos;
         if (_swingLeg == 0 && _swingProgress < 1f)
@@ -222,70 +226,323 @@ public static class ProceduralStumbleIK
         else if (_swingLeg == 1 && _swingProgress < 1f)
             curRightFoot = EvaluateSwingArc(_swingStartPos, _swingTargetPos, _swingProgress, _swingHeight);
 
-        // 2. Procedural pelvis drop, backward sway & torso lean-back (preserving VR head orientation)
-        Vector3 animHipsPos = _hips.position;
-        Quaternion animHeadRot = _head != null ? _head.rotation : Quaternion.identity;
-
-        float stepBounce = _swingLeg >= 0 ? Mathf.Sin(Mathf.Clamp01(_swingProgress) * Mathf.PI) * 0.055f : 0f;
-        float hipDrop = _briefTripMode
-            ? Mathf.Lerp(0.24f, 0.14f, progress) + stepBounce
-            : Mathf.Lerp(0.09f, 0.30f, progress * progress) + stepBounce;
-
-        float swaySide = Mathf.Sin(_stumbleElapsed * 7.8f) * 0.075f * _lateralSign;
-        Vector3 hipsOffset = Vector3.down * hipDrop + _stumbleDir * Mathf.Lerp(0.05f, 0.16f, progress) + torsoRight * swaySide;
-        Vector3 targetHipsPos = animHipsPos + hipsOffset * w;
-
-        // Clamp hips height relative to foot midpoint so legs never over-stretch awkwardly
-        Vector3 footMid = (curLeftFoot + curRightFoot) * 0.5f;
-        float maxHipsAboveFeet = _restLegLength * 0.94f;
-        if (targetHipsPos.y - footMid.y > maxHipsAboveFeet)
-            targetHipsPos.y = footMid.y + maxHipsAboveFeet;
-
-        _hips.position = targetHipsPos;
-
-        // Procedural spine pitch-back + roll instability
-        float backPitchDeg = _briefTripMode
-            ? Mathf.Lerp(18f, 6f, progress)
-            : Mathf.Lerp(8f, 29f, progress);
-        float sideRollDeg = Mathf.Sin(_stumbleElapsed * 6.5f) * 11f * _lateralSign;
-
-        Quaternion leanRot =
-            Quaternion.AngleAxis(backPitchDeg * w, torsoRight) *
-            Quaternion.AngleAxis(sideRollDeg * w, torsoFwd);
-
-        _hips.rotation = Quaternion.Slerp(_hips.rotation, Quaternion.AngleAxis(backPitchDeg * 0.45f * w, torsoRight) * _hips.rotation, w);
-        if (_spine != null)
-            _spine.rotation = Quaternion.Slerp(_spine.rotation, leanRot * _spine.rotation, 0.72f * w);
-        if (_chest != null)
-            _chest.rotation = Quaternion.Slerp(_chest.rotation, leanRot * _chest.rotation, 0.55f * w);
-
-        // Counter-compensate head bone 75% back toward Animator head orientation so VR first-person body stays aligned
-        if (_head != null)
-            _head.rotation = Quaternion.Slerp(_head.rotation, animHeadRot, 0.75f * w);
-
-        // 3. Analytical Two-Bone Law-of-Cosines IK on BOTH legs
-        Vector3 leftKneePole = (torsoFwd * 1.0f - torsoRight * 0.24f + Vector3.up * 0.12f).normalized;
-        Vector3 rightKneePole = (torsoFwd * 1.0f + torsoRight * 0.24f + Vector3.up * 0.12f).normalized;
-
-        SolveTwoBoneIK(_lUpperLeg, _lLowerLeg, _lFoot, curLeftFoot, leftKneePole, w);
-        SolveTwoBoneIK(_rUpperLeg, _rLowerLeg, _rFoot, curRightFoot, rightKneePole, w);
-
-        AlignFoot(_lFoot, _swingLeg == 0 ? _swingTargetNormal : _leftFootNormal, torsoFwd, _swingLeg == 0 ? _swingProgress : 1f, w);
-        AlignFoot(_rFoot, _swingLeg == 1 ? _swingTargetNormal : _rightFootNormal, torsoFwd, _swingLeg == 1 ? _swingProgress : 1f, w);
-
-        // 4. Procedural Windmill Balance Arms IK (never fights held weapons or chest-clutch!)
-        if (_hasValidArms && !InjuryController.IsChestClutchActive)
+        // 2. Drive real PhysLimb & PhysTorso servos using BONELAB's AnimationRig skeleton targets
+        AnimationRig anim = rig.animationRig;
+        if (anim != null &&
+            anim.m_pelvis != null &&
+            anim.m_hipLf != null && anim.m_kneeLf != null && anim.m_footLf != null &&
+            anim.m_hipRt != null && anim.m_kneeRt != null && anim.m_footRt != null)
         {
-            ApplyWindmillArms(dt, physRig, torsoFwd, torsoRight, progress, w);
+            DrivePhysicalIKServos(anim, physRig, torsoFwd, torsoRight, curLeftFoot, curRightFoot, progress, w, fdt);
+        }
+
+        // 3. Modulate Euphoria muscle springs (legs buckle & catch weight, spine flexes instead of rigid stick)
+        ApplyEuphoriaMuscleDrives(physRig, progress, w);
+
+        // 4. Physical foot-swing velocity & free-arm balance flail forces in PhysX
+        ApplyPhysicalStepAndArmForces(physRig, curLeftFoot, curRightFoot, torsoFwd, torsoRight, progress, w, fdt);
+    }
+
+    /// <summary>
+    /// Runs inside ArtRig.ArtOutputLateUpdate Postfix (guaranteed last before render!).
+    /// Handles visual windmill arm polish during stumbles and clean asymmetric limp IK when wounded.
+    /// </summary>
+    public static void OnArtOutputLateUpdate(RigManager rig, ArtRig art, PhysicsRig physRig)
+    {
+        if (rig == null || art == null || physRig == null)
+            return;
+
+        bool isRagdolled = (physRig.torso != null && physRig.torso.shutdown) || InjuryController.IsHeadshotDown;
+        if (isRagdolled)
+            return;
+
+        EnsureCached(rig);
+        float dt = Time.deltaTime;
+        if (dt <= 0f)
+            return;
+
+        // A. During active Euphoria stumble, PhysicsRig + ArtRig already move the real legs!
+        // Only add subtle free-arm windmill polish if hands aren't holding weapons or clutching chest.
+        if (_stumbleActive || _blendWeight > 0.002f)
+        {
+            float progress = _stumbleDuration > 0.01f ? Mathf.Clamp01(_stumbleElapsed / _stumbleDuration) : 1f;
+            float w = Mathf.Clamp01(_blendWeight);
+            if (!InjuryController.IsChestClutchActive)
+            {
+                Vector3 torsoFwd = GetTorsoForward(physRig);
+                Vector3 torsoRight = Vector3.Cross(Vector3.up, torsoFwd).normalized;
+                if (torsoRight.sqrMagnitude < 0.001f)
+                    torsoRight = Vector3.right;
+                ApplyArtWindmillArms(dt, art, physRig, torsoFwd, torsoRight, progress, w * 0.55f);
+            }
+            return;
+        }
+
+        // B. Outside stumbles, render smooth procedural asymmetric limp IK on ArtRig when a leg is shot
+        // (reads post-ArtRig pose so standing OR native crouching both stay 100% intact!)
+        if (ModConfig.LocationalInjuries && InjuryController.HasInjuredLeg)
+        {
+            SolveArtLimpIK(dt, art, physRig);
         }
     }
 
-    private static void UpdateSteppingState(
-        float dt,
-        RigManager rig,
+    private static void DrivePhysicalIKServos(
+        AnimationRig anim,
         PhysicsRig physRig,
+        Vector3 torsoFwd,
         Vector3 torsoRight,
-        float progress)
+        Vector3 leftFootTarget,
+        Vector3 rightFootTarget,
+        float progress,
+        float w,
+        float fdt)
+    {
+        // Snapshot AnimationRig transforms so we can compute exact Servo targets and restore cleanly
+        Vector3 svPelvisPos = anim.m_pelvis.position;
+        Quaternion svPelvisRot = anim.m_pelvis.rotation;
+        Quaternion svSpineRot = anim.m_spine != null ? anim.m_spine.rotation : Quaternion.identity;
+        Quaternion svChestRot = anim.m_chest != null ? anim.m_chest.rotation : Quaternion.identity;
+
+        Quaternion svHipLfRot = anim.m_hipLf.rotation;
+        Quaternion svKneeLfRot = anim.m_kneeLf.rotation;
+        Quaternion svFootLfRot = anim.m_footLf.rotation;
+        Quaternion svHipRtRot = anim.m_hipRt.rotation;
+        Quaternion svKneeRtRot = anim.m_kneeRt.rotation;
+        Quaternion svFootRtRot = anim.m_footRt.rotation;
+
+        try
+        {
+            // Pitch spine & chest backward + sway side-to-side like Euphoria losing balance
+            float backPitch = _briefTripMode
+                ? Mathf.Lerp(16f, 6f, progress)
+                : Mathf.Lerp(10f, 32f, progress);
+            float sideRoll = Mathf.Sin(_stumbleElapsed * 7.2f) * 12f * _lateralSign;
+            Quaternion leanRot =
+                Quaternion.AngleAxis(backPitch * w, torsoRight) *
+                Quaternion.AngleAxis(sideRoll * w, torsoFwd);
+
+            if (anim.m_spine != null)
+                anim.m_spine.rotation = Quaternion.Slerp(svSpineRot, leanRot * svSpineRot, 0.78f * w);
+            if (anim.m_chest != null)
+                anim.m_chest.rotation = Quaternion.Slerp(svChestRot, leanRot * svChestRot, 0.65f * w);
+
+            // Solve Two-Bone Law-of-Cosines IK onto AnimationRig's leg transforms
+            Vector3 leftPole = (torsoFwd - torsoRight * 0.24f + Vector3.up * 0.14f).normalized;
+            Vector3 rightPole = (torsoFwd + torsoRight * 0.24f + Vector3.up * 0.14f).normalized;
+
+            SolveTwoBoneIK(anim.m_hipLf, anim.m_kneeLf, anim.m_footLf, leftFootTarget, leftPole, w);
+            SolveTwoBoneIK(anim.m_hipRt, anim.m_kneeRt, anim.m_footRt, rightFootTarget, rightPole, w);
+
+            AlignFoot(anim.m_footLf, _swingLeg == 0 ? _swingTargetNormal : _leftFootNormal, torsoFwd, _swingLeg == 0 ? _swingProgress : 1f, w);
+            AlignFoot(anim.m_footRt, _swingLeg == 1 ? _swingTargetNormal : _rightFootNormal, torsoFwd, _swingLeg == 1 ? _swingProgress : 1f, w);
+
+            // Feed those exact procedural IK targets into BONELAB's PhysLimb & PhysTorso ConfigurableJoint Servos!
+            physRig.legLf?.UpdateLimbTargets(anim.m_pelvis, anim.m_hipLf, anim.m_kneeLf, anim.m_footLf, fdt);
+            physRig.legRt?.UpdateLimbTargets(anim.m_pelvis, anim.m_hipRt, anim.m_kneeRt, anim.m_footRt, fdt);
+            physRig.torso?.UpdateSpineTargets(anim, fdt);
+        }
+        finally
+        {
+            anim.m_pelvis.SetPositionAndRotation(svPelvisPos, svPelvisRot);
+            if (anim.m_spine != null) anim.m_spine.rotation = svSpineRot;
+            if (anim.m_chest != null) anim.m_chest.rotation = svChestRot;
+
+            anim.m_hipLf.rotation = svHipLfRot;
+            anim.m_kneeLf.rotation = svKneeLfRot;
+            anim.m_footLf.rotation = svFootLfRot;
+            anim.m_hipRt.rotation = svHipRtRot;
+            anim.m_kneeRt.rotation = svKneeRtRot;
+            anim.m_footRt.rotation = svFootRtRot;
+        }
+    }
+
+    private static void ApplyEuphoriaMuscleDrives(PhysicsRig physRig, float progress, float w)
+    {
+        _drivesWeakened = true;
+
+        // Progressive fatigue/give: starts fairly reactive (catching balance), weakens toward fall
+        float stanceStrength = Mathf.Lerp(1f, _briefTripMode ? 0.48f : Mathf.Lerp(0.68f, 0.28f, progress), w);
+        float swingStrength = Mathf.Lerp(1f, _briefTripMode ? 0.38f : Mathf.Lerp(0.56f, 0.22f, progress), w);
+
+        // Wounded leg buckles noticeably weaker than healthy leg!
+        float leftInjuryMult = InjuryController.LeftLegWounds > 0 ? 0.62f : 1f;
+        float rightInjuryMult = InjuryController.RightLegWounds > 0 ? 0.62f : 1f;
+
+        float leftMult = (_swingLeg == 0 ? swingStrength : stanceStrength) * leftInjuryMult;
+        float rightMult = (_swingLeg == 1 ? swingStrength : stanceStrength) * rightInjuryMult;
+
+        physRig.legLf?.UpdateLimbDrives(
+            slerpForceMult: leftMult,
+            slerpSpringMult: leftMult * 0.90f,
+            slerpDampMult: Mathf.Lerp(0.85f, 0.48f, progress));
+
+        physRig.legRt?.UpdateLimbDrives(
+            slerpForceMult: rightMult,
+            slerpSpringMult: rightMult * 0.90f,
+            slerpDampMult: Mathf.Lerp(0.85f, 0.48f, progress));
+
+        // Loose, springy Euphoria torso so impacts and stumbles whip the upper body naturally
+        float torsoMult = Mathf.Lerp(1f, _briefTripMode ? 0.58f : Mathf.Lerp(0.62f, 0.24f, progress), w);
+        physRig.torso?.UpdateSpineDrives(
+            slerpForceMult: torsoMult,
+            slerpSpringMult: torsoMult * 0.85f,
+            slerpDampMult: Mathf.Lerp(0.80f, 0.45f, progress));
+    }
+
+    private static void ApplyPhysicalStepAndArmForces(
+        PhysicsRig physRig,
+        Vector3 leftFootTarget,
+        Vector3 rightFootTarget,
+        Vector3 torsoFwd,
+        Vector3 torsoRight,
+        float progress,
+        float w,
+        float fdt)
+    {
+        // Assist the swinging physical foot rigidbody toward its parabolic IK step trajectory
+        if (_swingLeg == 0 && physRig.legLf != null && physRig.legLf.rbEnd != null && !physRig.legLf.rbEnd.isKinematic)
+        {
+            Vector3 err = leftFootTarget - physRig.legLf.rbEnd.position;
+            if (err.sqrMagnitude < 2.25f)
+            {
+                physRig.legLf.rbEnd.AddForce(err * (34f * w) - physRig.legLf.rbEnd.velocity * (3.2f * w), ForceMode.Acceleration);
+            }
+        }
+        else if (_swingLeg == 1 && physRig.legRt != null && physRig.legRt.rbEnd != null && !physRig.legRt.rbEnd.isKinematic)
+        {
+            Vector3 err = rightFootTarget - physRig.legRt.rbEnd.position;
+            if (err.sqrMagnitude < 2.25f)
+            {
+                physRig.legRt.rbEnd.AddForce(err * (34f * w) - physRig.legRt.rbEnd.velocity * (3.2f * w), ForceMode.Acceleration);
+            }
+        }
+
+        // Physical free-hand Euphoria balance flail (only on hands NOT grabbing a weapon/object)
+        if (!InjuryController.IsChestClutchActive)
+        {
+            _armFlailPhase += fdt * Mathf.Lerp(8.5f, 13.0f, progress);
+            float reach = Mathf.Clamp(_restLegLength * 0.52f, 0.30f, 0.60f);
+
+            if (physRig.leftHand != null && physRig.leftHand.m_CurrentAttachedGO == null && physRig.leftHand.rb != null && !physRig.leftHand.rb.isKinematic)
+            {
+                float s = Mathf.Sin(_armFlailPhase);
+                Vector3 desiredOffset = (-torsoRight) * (0.28f + 0.14f * s) + torsoFwd * (0.18f + 0.16f * Mathf.Cos(_armFlailPhase)) + Vector3.up * (0.10f + 0.18f * s);
+                Vector3 shoulderRef = physRig.m_head != null ? physRig.m_head.position - torsoRight * 0.18f + Vector3.down * 0.18f : physRig.leftHand.rb.position;
+                Vector3 err = (shoulderRef + desiredOffset * (reach * 1.4f)) - physRig.leftHand.rb.position;
+                physRig.leftHand.rb.AddForce(Vector3.ClampMagnitude(err * 28f, 18f) * w, ForceMode.Acceleration);
+            }
+
+            if (physRig.rightHand != null && physRig.rightHand.m_CurrentAttachedGO == null && physRig.rightHand.rb != null && !physRig.rightHand.rb.isKinematic)
+            {
+                float s = Mathf.Sin(_armFlailPhase + Mathf.PI);
+                Vector3 desiredOffset = torsoRight * (0.28f + 0.14f * s) + torsoFwd * (0.18f + 0.16f * Mathf.Cos(_armFlailPhase + Mathf.PI)) + Vector3.up * (0.10f + 0.18f * s);
+                Vector3 shoulderRef = physRig.m_head != null ? physRig.m_head.position + torsoRight * 0.18f + Vector3.down * 0.18f : physRig.rightHand.rb.position;
+                Vector3 err = (shoulderRef + desiredOffset * (reach * 1.4f)) - physRig.rightHand.rb.position;
+                physRig.rightHand.rb.AddForce(Vector3.ClampMagnitude(err * 28f, 18f) * w, ForceMode.Acceleration);
+            }
+        }
+    }
+
+    private static void ApplyArtWindmillArms(
+        float dt,
+        ArtRig art,
+        PhysicsRig physRig,
+        Vector3 torsoFwd,
+        Vector3 torsoRight,
+        float progress,
+        float weight)
+    {
+        if (weight <= 0.002f)
+            return;
+
+        bool leftFree = physRig.leftHand == null || physRig.leftHand.m_CurrentAttachedGO == null;
+        bool rightFree = physRig.rightHand == null || physRig.rightHand.m_CurrentAttachedGO == null;
+        float reachScale = Mathf.Clamp(_restLegLength * 0.58f, 0.34f, 0.68f);
+
+        if (leftFree && art.artUpperArmLf != null && art.artLowerArmLf != null && art.artHandLf != null)
+        {
+            float s = Mathf.Sin(_armFlailPhase);
+            float c = Mathf.Cos(_armFlailPhase);
+            Vector3 target = art.artUpperArmLf.position
+                + (-torsoRight) * (reachScale * (0.55f + 0.18f * s))
+                + torsoFwd * (reachScale * (0.26f + 0.22f * c))
+                + Vector3.up * (reachScale * (0.10f + 0.25f * s));
+            Vector3 elbowPole = (-torsoFwd * 0.85f - torsoRight * 0.55f + Vector3.down * 0.25f).normalized;
+            SolveTwoBoneIK(art.artUpperArmLf, art.artLowerArmLf, art.artHandLf, target, elbowPole, weight);
+        }
+
+        if (rightFree && art.artUpperArmRt != null && art.artLowerArmRt != null && art.artHandRt != null)
+        {
+            float s = Mathf.Sin(_armFlailPhase + Mathf.PI);
+            float c = Mathf.Cos(_armFlailPhase + Mathf.PI);
+            Vector3 target = art.artUpperArmRt.position
+                + torsoRight * (reachScale * (0.55f + 0.18f * s))
+                + torsoFwd * (reachScale * (0.26f + 0.22f * c))
+                + Vector3.up * (reachScale * (0.10f + 0.25f * s));
+            Vector3 elbowPole = (-torsoFwd * 0.85f + torsoRight * 0.55f + Vector3.down * 0.25f).normalized;
+            SolveTwoBoneIK(art.artUpperArmRt, art.artLowerArmRt, art.artHandRt, target, elbowPole, weight);
+        }
+    }
+
+    private static void SolveArtLimpIK(float dt, ArtRig art, PhysicsRig physRig)
+    {
+        if (art.artHips == null ||
+            art.artUpperLegLf == null || art.artLowerLegLf == null || art.artFootLf == null ||
+            art.artUpperLegRt == null || art.artLowerLegRt == null || art.artFootRt == null)
+            return;
+
+        Vector3 vel = physRig.rbFeet != null ? physRig.rbFeet.velocity : Vector3.zero;
+        float speed = Vector3.ProjectOnPlane(vel, Vector3.up).magnitude;
+
+        Vector3 torsoFwd = GetTorsoForward(physRig);
+        Vector3 torsoRight = Vector3.Cross(Vector3.up, torsoFwd).normalized;
+        if (torsoRight.sqrMagnitude < 0.001f)
+            torsoRight = Vector3.right;
+
+        float limpIntensity = InjuryController.BothLegsInjured ? 0.84f : 0.62f;
+        bool hurtLeft = InjuryController.LeftLegWounds > InjuryController.RightLegWounds;
+        bool hurtRight = InjuryController.RightLegWounds >= InjuryController.LeftLegWounds && InjuryController.RightLegWounds > 0;
+
+        if (speed < 0.20f)
+        {
+            if (hurtLeft)
+            {
+                Vector3 footTarget = art.artFootLf.position + Vector3.up * 0.04f + torsoFwd * 0.045f;
+                Vector3 pole = (torsoFwd - torsoRight * 0.18f).normalized;
+                SolveTwoBoneIK(art.artUpperLegLf, art.artLowerLegLf, art.artFootLf, footTarget, pole, 0.42f * limpIntensity);
+            }
+            if (hurtRight)
+            {
+                Vector3 footTarget = art.artFootRt.position + Vector3.up * 0.04f + torsoFwd * 0.045f;
+                Vector3 pole = (torsoFwd + torsoRight * 0.18f).normalized;
+                SolveTwoBoneIK(art.artUpperLegRt, art.artLowerLegRt, art.artFootRt, footTarget, pole, 0.42f * limpIntensity);
+            }
+            return;
+        }
+
+        _limpCycle += dt * (InjuryController.BothLegsInjured ? 5.2f : 6.2f);
+        float hitch = Mathf.Max(0f, Mathf.Sin(_limpCycle));
+        float hurtSideSign = hurtLeft && !hurtRight ? -1f : (hurtRight && !hurtLeft ? 1f : Mathf.Sign(Mathf.Cos(_limpCycle)));
+
+        art.artHips.position += Vector3.down * (hitch * 0.06f * limpIntensity) + torsoRight * (hurtSideSign * hitch * 0.045f * limpIntensity);
+        if (art.artSpine != null)
+            art.artSpine.rotation = Quaternion.AngleAxis(-hurtSideSign * hitch * 7.0f * limpIntensity, torsoFwd) * art.artSpine.rotation;
+
+        if (hurtLeft)
+        {
+            Vector3 pole = (torsoFwd - torsoRight * 0.22f).normalized;
+            Vector3 footTarget = art.artFootLf.position + Vector3.up * (hitch * 0.045f);
+            SolveTwoBoneIK(art.artUpperLegLf, art.artLowerLegLf, art.artFootLf, footTarget, pole, 0.68f * limpIntensity);
+        }
+        if (hurtRight)
+        {
+            Vector3 pole = (torsoFwd + torsoRight * 0.22f).normalized;
+            Vector3 footTarget = art.artFootRt.position + Vector3.up * (hitch * 0.045f);
+            SolveTwoBoneIK(art.artUpperLegRt, art.artLowerLegRt, art.artFootRt, footTarget, pole, 0.68f * limpIntensity);
+        }
+    }
+
+    private static void UpdateSteppingState(float dt, RigManager rig, PhysicsRig physRig, float progress)
     {
         if (_swingLeg >= 0 && _swingProgress < 1f)
         {
@@ -311,8 +568,7 @@ public static class ProceduralStumbleIK
             return;
         }
 
-        // Capture point: where the body's center of mass is falling in ~0.24s
-        Vector3 pelvisPos = physRig.m_pelvis != null ? physRig.m_pelvis.transform.position : _hips.position;
+        Vector3 pelvisPos = physRig.m_pelvis != null ? physRig.m_pelvis.position : rig.transform.position;
         Vector3 flatVel = physRig.rbFeet != null ? Vector3.ProjectOnPlane(physRig.rbFeet.velocity, Vector3.up) : Vector3.zero;
         Vector3 capturePoint = pelvisPos + flatVel * 0.22f + _stumbleDir * Mathf.Lerp(0.16f, 0.34f, progress);
         Vector3 footMid = (_leftFootPos + _rightFootPos) * 0.5f;
@@ -322,12 +578,10 @@ public static class ProceduralStumbleIK
 
         if (_stumbleActive && (supportError.magnitude > maxStepTrigger || _swingLeg < 0))
         {
-            // Pick whichever foot is farther ahead of the backward stumble (needs to step back to catch balance)
             float leftAhead = Vector3.Dot(Vector3.ProjectOnPlane(_leftFootPos - capturePoint, Vector3.up), -_stumbleDir);
             float rightAhead = Vector3.Dot(Vector3.ProjectOnPlane(_rightFootPos - capturePoint, Vector3.up), -_stumbleDir);
             int nextLeg = leftAhead >= rightAhead ? 0 : 1;
 
-            // Keep feet alternating cleanly so one leg doesn't hop twice unless far behind
             if (_lateralSign > 0f && Mathf.Abs(leftAhead - rightAhead) < 0.08f)
                 nextLeg = 0;
             else if (_lateralSign < 0f && Mathf.Abs(leftAhead - rightAhead) < 0.08f)
@@ -340,7 +594,7 @@ public static class ProceduralStumbleIK
     private static void StartStep(RigManager rig, int legIndex, float progress)
     {
         PhysicsRig physRig = rig.physicsRig;
-        Vector3 pelvisPos = physRig != null && physRig.m_pelvis != null ? physRig.m_pelvis.transform.position : _hips.position;
+        Vector3 pelvisPos = physRig != null && physRig.m_pelvis != null ? physRig.m_pelvis.position : rig.transform.position;
         Vector3 flatVel = physRig != null && physRig.rbFeet != null ? Vector3.ProjectOnPlane(physRig.rbFeet.velocity, Vector3.up) : Vector3.zero;
 
         Vector3 torsoFwd = GetTorsoForward(physRig);
@@ -349,7 +603,7 @@ public static class ProceduralStumbleIK
             torsoRight = Vector3.right;
 
         float sideSign = legIndex == 0 ? -1f : 1f;
-        float stanceWidth = UnityEngine.Random.Range(0.11f, 0.22f);
+        float stanceWidth = UnityEngine.Random.Range(0.12f, 0.23f);
         float strideLen = _briefTripMode
             ? UnityEngine.Random.Range(0.16f, 0.30f)
             : Mathf.Lerp(0.24f, 0.44f, progress);
@@ -360,10 +614,8 @@ public static class ProceduralStumbleIK
             + torsoRight * (sideSign * stanceWidth);
 
         Vector3 currentPos = legIndex == 0 ? _leftFootPos : _rightFootPos;
-        Vector3 normal = Vector3.up;
-        Vector3 grounded = RaycastFloor(desiredFlat, currentPos.y, out normal);
+        Vector3 grounded = RaycastFloor(desiredFlat, currentPos.y, out Vector3 normal);
 
-        // Clamp foot target height cleanly relative to pelvis so short/tall avatars stay valid
         float minFootY = pelvisPos.y - (_restLegLength * 1.05f);
         float maxFootY = pelvisPos.y - 0.18f;
         grounded.y = Mathf.Clamp(grounded.y, minFootY, maxFootY);
@@ -371,117 +623,12 @@ public static class ProceduralStumbleIK
         _swingLeg = legIndex;
         _swingProgress = 0f;
         _swingDuration = _briefTripMode ? 0.26f : Mathf.Lerp(0.23f, 0.16f, progress);
-        _swingHeight = _briefTripMode ? 0.11f : Mathf.Lerp(0.13f, 0.20f, progress);
+        _swingHeight = _briefTripMode ? 0.11f : Mathf.Lerp(0.13f, 0.21f, progress);
         _swingStartPos = currentPos;
         _swingTargetPos = grounded;
         _swingTargetNormal = normal;
     }
 
-    private static void ApplyWindmillArms(
-        float dt,
-        PhysicsRig physRig,
-        Vector3 torsoFwd,
-        Vector3 torsoRight,
-        float progress,
-        float weight)
-    {
-        _armFlailPhase += dt * Mathf.Lerp(8.5f, 13.5f, progress);
-
-        bool leftFree = physRig.leftHand == null || physRig.leftHand.m_CurrentAttachedGO == null;
-        bool rightFree = physRig.rightHand == null || physRig.rightHand.m_CurrentAttachedGO == null;
-
-        float reachScale = Mathf.Clamp(_restLegLength * 0.62f, 0.35f, 0.72f);
-
-        if (leftFree && _lUpperArm != null && _lLowerArm != null && _lHand != null)
-        {
-            float s = Mathf.Sin(_armFlailPhase);
-            float c = Mathf.Cos(_armFlailPhase);
-            Vector3 target = _lUpperArm.position
-                + (-torsoRight) * (reachScale * (0.58f + 0.18f * s))
-                + torsoFwd * (reachScale * (0.28f + 0.24f * c))
-                + Vector3.up * (reachScale * (0.12f + 0.28f * s));
-            Vector3 elbowPole = (-torsoFwd * 0.85f - torsoRight * 0.55f + Vector3.down * 0.25f).normalized;
-            SolveTwoBoneIK(_lUpperArm, _lLowerArm, _lHand, target, elbowPole, weight * 0.78f);
-        }
-
-        if (rightFree && _rUpperArm != null && _rLowerArm != null && _rHand != null)
-        {
-            float s = Mathf.Sin(_armFlailPhase + Mathf.PI);
-            float c = Mathf.Cos(_armFlailPhase + Mathf.PI);
-            Vector3 target = _rUpperArm.position
-                + torsoRight * (reachScale * (0.58f + 0.18f * s))
-                + torsoFwd * (reachScale * (0.28f + 0.24f * c))
-                + Vector3.up * (reachScale * (0.12f + 0.28f * s));
-            Vector3 elbowPole = (-torsoFwd * 0.85f + torsoRight * 0.55f + Vector3.down * 0.25f).normalized;
-            SolveTwoBoneIK(_rUpperArm, _rLowerArm, _rHand, target, elbowPole, weight * 0.78f);
-        }
-    }
-
-    /// <summary>
-    /// Gentle, non-intrusive procedural limp IK when a leg is wounded outside active stumble.
-    /// Reads the Animator's current pose (so standing OR manual crouching are always preserved!).
-    /// </summary>
-    private static void SolveProceduralLimp(float dt, PhysicsRig physRig)
-    {
-        Vector3 vel = physRig.rbFeet != null ? physRig.rbFeet.velocity : Vector3.zero;
-        float speed = Vector3.ProjectOnPlane(vel, Vector3.up).magnitude;
-
-        Vector3 torsoFwd = GetTorsoForward(physRig);
-        Vector3 torsoRight = Vector3.Cross(Vector3.up, torsoFwd).normalized;
-        if (torsoRight.sqrMagnitude < 0.001f)
-            torsoRight = Vector3.right;
-
-        float limpIntensity = InjuryController.BothLegsInjured ? 0.82f : 0.58f;
-        bool hurtLeft = InjuryController.LeftLegWounds > InjuryController.RightLegWounds;
-        bool hurtRight = InjuryController.RightLegWounds >= InjuryController.LeftLegWounds && InjuryController.RightLegWounds > 0;
-
-        if (speed < 0.20f)
-        {
-            // Subtle idle weight-offload: slightly bend the hurt knee & lean away from wounded side
-            if (hurtLeft)
-            {
-                Vector3 footTarget = _lFoot.position + Vector3.up * 0.035f + torsoFwd * 0.04f;
-                Vector3 pole = (torsoFwd - torsoRight * 0.18f).normalized;
-                SolveTwoBoneIK(_lUpperLeg, _lLowerLeg, _lFoot, footTarget, pole, 0.40f * limpIntensity);
-            }
-            if (hurtRight)
-            {
-                Vector3 footTarget = _rFoot.position + Vector3.up * 0.035f + torsoFwd * 0.04f;
-                Vector3 pole = (torsoFwd + torsoRight * 0.18f).normalized;
-                SolveTwoBoneIK(_rUpperLeg, _rLowerLeg, _rFoot, footTarget, pole, 0.40f * limpIntensity);
-            }
-            return;
-        }
-
-        _limpCycle += dt * (InjuryController.BothLegsInjured ? 5.2f : 6.2f);
-        float hitch = Mathf.Max(0f, Mathf.Sin(_limpCycle));
-        float hurtSideSign = hurtLeft && !hurtRight ? -1f : (hurtRight && !hurtLeft ? 1f : Mathf.Sign(Mathf.Cos(_limpCycle)));
-
-        // Asymmetric hip dip + lean away from the wounded leg during weight-bearing phase
-        _hips.position += Vector3.down * (hitch * 0.055f * limpIntensity) + torsoRight * (hurtSideSign * hitch * 0.04f * limpIntensity);
-        if (_spine != null)
-        {
-            _spine.rotation = Quaternion.AngleAxis(-hurtSideSign * hitch * 6.5f * limpIntensity, torsoFwd) * _spine.rotation;
-        }
-
-        if (hurtLeft)
-        {
-            Vector3 pole = (torsoFwd - torsoRight * 0.22f).normalized;
-            Vector3 footTarget = _lFoot.position + Vector3.up * (hitch * 0.04f);
-            SolveTwoBoneIK(_lUpperLeg, _lLowerLeg, _lFoot, footTarget, pole, 0.65f * limpIntensity);
-        }
-        if (hurtRight)
-        {
-            Vector3 pole = (torsoFwd + torsoRight * 0.22f).normalized;
-            Vector3 footTarget = _rFoot.position + Vector3.up * (hitch * 0.04f);
-            SolveTwoBoneIK(_rUpperLeg, _rLowerLeg, _rFoot, footTarget, pole, 0.65f * limpIntensity);
-        }
-    }
-
-    /// <summary>
-    /// Axis-agnostic analytical Two-Bone Law-of-Cosines IK solver.
-    /// Works on any Humanoid skeleton regardless of bone bind-pose local axes.
-    /// </summary>
     private static void SolveTwoBoneIK(
         Transform upper,
         Transform lower,
@@ -539,7 +686,6 @@ public static class ProceduralStumbleIK
         Quaternion upperOrigRot = upper.rotation;
         Quaternion lowerOrigRot = lower.rotation;
 
-        // 1. Align upper limb along Law-of-Cosines vector + twist joint apex cleanly toward poleProj
         Quaternion upperSwing = Quaternion.FromToRotation(curAB, dirABTarget);
         Quaternion upperTargetRot = upperSwing * upperOrigRot;
 
@@ -559,7 +705,6 @@ public static class ProceduralStumbleIK
         if (IsFinite(upperTargetRot))
             upper.rotation = Quaternion.Slerp(upperOrigRot, upperTargetRot, weight);
 
-        // 2. Align lower limb directly to reach targetPos (using updated lower/end world positions)
         Vector3 bcAfter = end.position - lower.position;
         float bcAfterLen = bcAfter.magnitude;
         if (bcAfterLen > 0.01f)
@@ -585,7 +730,6 @@ public static class ProceduralStumbleIK
         Quaternion alignUp = Quaternion.FromToRotation(foot.up, up);
         Quaternion targetRot = alignUp * foot.rotation;
 
-        // Droop toes naturally while swinging foot in mid-air
         if (swingProgress < 1f)
         {
             float droopDeg = Mathf.Sin(Mathf.Clamp01(swingProgress) * Mathf.PI) * 26f;
@@ -620,16 +764,34 @@ public static class ProceduralStumbleIK
         return new Vector3(desiredFlat.x, fallbackY, desiredFlat.z);
     }
 
-    private static void InitializeFeetFromAvatar(RigManager rig)
+    private static void InitializeFeetFromRig(RigManager rig)
     {
-        if (!_hasValidLegs)
+        Vector3 lPos = Vector3.zero;
+        Vector3 rPos = Vector3.zero;
+        bool found = false;
+
+        PhysicsRig phys = rig?.physicsRig;
+        if (phys?.legLf?.rbEnd != null && phys.legRt?.rbEnd != null)
+        {
+            lPos = phys.legLf.rbEnd.position;
+            rPos = phys.legRt.rbEnd.position;
+            found = true;
+        }
+        else if (rig?.animationRig?.m_footLf != null && rig.animationRig.m_footRt != null)
+        {
+            lPos = rig.animationRig.m_footLf.position;
+            rPos = rig.animationRig.m_footRt.position;
+            found = true;
+        }
+
+        if (!found)
         {
             _feetInitialized = false;
             return;
         }
 
-        _leftFootPos = RaycastFloor(_lFoot.position, _lFoot.position.y, out _leftFootNormal);
-        _rightFootPos = RaycastFloor(_rFoot.position, _rFoot.position.y, out _rightFootNormal);
+        _leftFootPos = RaycastFloor(lPos, lPos.y, out _leftFootNormal);
+        _rightFootPos = RaycastFloor(rPos, rPos.y, out _rightFootNormal);
         _swingLeg = -1;
         _swingProgress = 1f;
         _feetInitialized = true;
@@ -639,105 +801,33 @@ public static class ProceduralStumbleIK
     {
         Vector3 f = Vector3.zero;
         if (physRig != null && physRig.m_head != null)
-            f = Vector3.ProjectOnPlane(physRig.m_head.transform.forward, Vector3.up);
+            f = Vector3.ProjectOnPlane(physRig.m_head.forward, Vector3.up);
         if (f.sqrMagnitude < 0.001f && physRig != null && physRig.m_pelvis != null)
-            f = Vector3.ProjectOnPlane(physRig.m_pelvis.transform.forward, Vector3.up);
-        if (f.sqrMagnitude < 0.001f && _hips != null)
-            f = Vector3.ProjectOnPlane(_hips.forward, Vector3.up);
+            f = Vector3.ProjectOnPlane(physRig.m_pelvis.forward, Vector3.up);
         return f.sqrMagnitude > 0.001f ? f.normalized : Vector3.forward;
     }
 
-    private static void EnsureBound(RigManager rig)
+    private static void EnsureCached(RigManager rig)
     {
-        if (rig == null)
+        if (rig == null || _cachedRig == rig)
             return;
 
-        if (_cachedRig == rig && _animator != null && _animator.gameObject.activeInHierarchy && _hasValidLegs)
-            return;
-
-        ClearBoneCache();
         _cachedRig = rig;
         BuildRaycastMask(rig);
 
-        try
+        AnimationRig anim = rig.animationRig;
+        if (anim != null && anim.m_hipLf != null && anim.m_kneeLf != null && anim.m_footLf != null)
         {
-            Animator[] animators = rig.GetComponentsInChildren<Animator>(false);
-            if (animators == null || animators.Length == 0)
-                return;
-
-            Animator best = null;
-            bool bestHasSkinnedMesh = false;
-
-            for (int i = 0; i < animators.Length; i++)
-            {
-                Animator a = animators[i];
-                if (a == null || !a.isActiveAndEnabled || !a.isHuman)
-                    continue;
-
-                if (a.GetBoneTransform(HumanBodyBones.Hips) == null ||
-                    a.GetBoneTransform(HumanBodyBones.LeftUpperLeg) == null ||
-                    a.GetBoneTransform(HumanBodyBones.LeftLowerLeg) == null ||
-                    a.GetBoneTransform(HumanBodyBones.LeftFoot) == null ||
-                    a.GetBoneTransform(HumanBodyBones.RightUpperLeg) == null ||
-                    a.GetBoneTransform(HumanBodyBones.RightLowerLeg) == null ||
-                    a.GetBoneTransform(HumanBodyBones.RightFoot) == null)
-                    continue;
-
-                bool hasMesh = a.GetComponentInChildren<SkinnedMeshRenderer>(true) != null;
-                if (best == null || (hasMesh && !bestHasSkinnedMesh))
-                {
-                    best = a;
-                    bestHasSkinnedMesh = hasMesh;
-                }
-            }
-
-            if (best == null)
-                return;
-
-            _animator = best;
-            _hips = best.GetBoneTransform(HumanBodyBones.Hips);
-            _spine = best.GetBoneTransform(HumanBodyBones.Spine);
-            _chest = best.GetBoneTransform(HumanBodyBones.Chest) ?? best.GetBoneTransform(HumanBodyBones.UpperChest);
-            _head = best.GetBoneTransform(HumanBodyBones.Head);
-
-            _lUpperLeg = best.GetBoneTransform(HumanBodyBones.LeftUpperLeg);
-            _lLowerLeg = best.GetBoneTransform(HumanBodyBones.LeftLowerLeg);
-            _lFoot = best.GetBoneTransform(HumanBodyBones.LeftFoot);
-            _rUpperLeg = best.GetBoneTransform(HumanBodyBones.RightUpperLeg);
-            _rLowerLeg = best.GetBoneTransform(HumanBodyBones.RightLowerLeg);
-            _rFoot = best.GetBoneTransform(HumanBodyBones.RightFoot);
-
-            _lUpperArm = best.GetBoneTransform(HumanBodyBones.LeftUpperArm);
-            _lLowerArm = best.GetBoneTransform(HumanBodyBones.LeftLowerArm);
-            _lHand = best.GetBoneTransform(HumanBodyBones.LeftHand);
-            _rUpperArm = best.GetBoneTransform(HumanBodyBones.RightUpperArm);
-            _rLowerArm = best.GetBoneTransform(HumanBodyBones.RightLowerArm);
-            _rHand = best.GetBoneTransform(HumanBodyBones.RightHand);
-
-            _hasValidLegs = _hips != null && _lUpperLeg != null && _lLowerLeg != null && _lFoot != null &&
-                            _rUpperLeg != null && _rLowerLeg != null && _rFoot != null;
-            _hasValidArms = _lUpperArm != null && _lLowerArm != null && _lHand != null &&
-                            _rUpperArm != null && _rLowerArm != null && _rHand != null;
-
-            if (_hasValidLegs)
-            {
-                float l1 = Vector3.Distance(_lUpperLeg.position, _lLowerLeg.position) + Vector3.Distance(_lLowerLeg.position, _lFoot.position);
-                float r1 = Vector3.Distance(_rUpperLeg.position, _rLowerLeg.position) + Vector3.Distance(_rLowerLeg.position, _rFoot.position);
-                _restLegLength = Mathf.Clamp((l1 + r1) * 0.5f, 0.35f, 2.2f);
-                MelonLogger.Msg($"[RPR] ProceduralStumbleIK bound humanoid '{best.name}' (legLen={_restLegLength:F2}m, arms={_hasValidArms}).");
-            }
-        }
-        catch (Exception ex)
-        {
-            MelonLogger.Error($"[RPR] ProceduralStumbleIK bind error: {ex.Message}");
-            ClearBoneCache();
+            float len = Vector3.Distance(anim.m_hipLf.position, anim.m_kneeLf.position)
+                      + Vector3.Distance(anim.m_kneeLf.position, anim.m_footLf.position);
+            _restLegLength = Mathf.Clamp(len, 0.35f, 2.2f);
         }
     }
 
     private static void BuildRaycastMask(RigManager rig)
     {
         int mask = ~0;
-        mask &= ~(1 << 2); // Ignore Raycast layer
+        mask &= ~(1 << 2);
         if (rig.physicsRig != null)
         {
             if (rig.physicsRig.m_pelvis != null)
@@ -746,30 +836,6 @@ public static class ProceduralStumbleIK
                 mask &= ~(1 << rig.physicsRig.rbFeet.gameObject.layer);
         }
         _worldRaycastMask = mask;
-    }
-
-    private static void ClearBoneCache()
-    {
-        _cachedRig = null;
-        _animator = null;
-        _hips = null;
-        _spine = null;
-        _chest = null;
-        _head = null;
-        _lUpperLeg = null;
-        _lLowerLeg = null;
-        _lFoot = null;
-        _rUpperLeg = null;
-        _rLowerLeg = null;
-        _rFoot = null;
-        _lUpperArm = null;
-        _lLowerArm = null;
-        _lHand = null;
-        _rUpperArm = null;
-        _rLowerArm = null;
-        _rHand = null;
-        _hasValidLegs = false;
-        _hasValidArms = false;
     }
 
     private static bool IsFinite(Vector3 v)
