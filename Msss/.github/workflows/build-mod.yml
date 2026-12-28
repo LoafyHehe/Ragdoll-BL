@@ -1,0 +1,109 @@
+name: Build Bonelab Mod DLL (Fast)
+
+on:
+  push:
+    branches: [ main ]
+    paths:
+      - 'src/RagdollPlayerRealistic/**'
+      - 'RagdollPlayerRealistic.sln'
+      - '.github/workflows/build-mod.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-mod-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+
+    env:
+      DOTNET_NOLOGO: 'true'
+      DOTNET_SKIP_FIRST_TIME_EXPERIENCE: 'true'
+      DOTNET_CLI_TELEMETRY_OPTOUT: 'true'
+      REFS_DIR: ${{ github.workspace }}/refs
+
+    steps:
+      - name: Shallow checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Setup .NET 6 SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '6.0.x'
+
+      - name: Cache NuGet packages
+        uses: actions/cache@v4
+        with:
+          path: ~/.nuget/packages
+          key: nuget-${{ hashFiles('src/RagdollPlayerRealistic/RagdollPlayerRealistic.csproj') }}
+          restore-keys: |
+            nuget-
+
+      - name: Cache Bonelab reference DLLs
+        uses: actions/cache@v4
+        with:
+          path: refs
+          key: bonelab-refs-${{ hashFiles('.github/workflows/build-mod.yml') }}
+
+      - name: Download reference DLLs (optional secret zip)
+        env:
+          BONELAB_REFS_URL: ${{ secrets.BONELAB_REFS_URL }}
+          BONELAB_REFS_TOKEN: ${{ secrets.BONELAB_REFS_TOKEN }}
+        run: |
+          mkdir -p "$REFS_DIR"
+          if [ -f "$REFS_DIR/Il2CppSLZ.Marrow.dll" ]; then
+            echo "Reference DLLs already present."
+            exit 0
+          fi
+
+          if [ -z "$BONELAB_REFS_URL" ]; then
+            echo "::error::Missing Bonelab reference DLLs."
+            echo "Place the required DLLs in a repo folder 'refs/' OR add a private zip URL in GitHub Secret 'BONELAB_REFS_URL'."
+            echo "Required DLLs:"
+            echo "  - 0Harmony.dll (from MelonLoader/net6)"
+            echo "  - Il2CppInterop.Runtime.dll (from MelonLoader/net6)"
+            echo "  - MelonLoader.dll (from MelonLoader/net6)"
+            echo "  - BoneLib.dll (from Mods)"
+            echo "  - Assembly-CSharp.dll, Il2Cppmscorlib.dll, Il2CppSLZ.Marrow.dll,"
+            echo "    Il2CppSystem.dll, Il2CppSystem.Core.dll,"
+            echo "    UnityEngine.CoreModule.dll, UnityEngine.ParticleSystemModule.dll,"
+            echo "    UnityEngine.PhysicsModule.dll (from MelonLoader/Il2CppAssemblies)"
+            exit 1
+          fi
+
+          if [ -n "$BONELAB_REFS_TOKEN" ]; then
+            curl -fsSL -H "Authorization: token $BONELAB_REFS_TOKEN" -o /tmp/bonelab-refs.zip "$BONELAB_REFS_URL"
+          else
+            curl -fsSL -o /tmp/bonelab-refs.zip "$BONELAB_REFS_URL"
+          fi
+
+          unzip -qo -j /tmp/bonelab-refs.zip "*.dll" -d "$REFS_DIR"
+          rm -f /tmp/bonelab-refs.zip
+          ls -lh "$REFS_DIR"
+
+      - name: Compile Release DLL
+        run: |
+          dotnet build src/RagdollPlayerRealistic/RagdollPlayerRealistic.csproj \
+            --configuration Release \
+            --no-self-contained \
+            -p:REFS_DIR="$REFS_DIR" \
+            -p:ContinuousIntegrationBuild=true \
+            -p:DebugType=none \
+            -o out
+
+          ls -lh out/RagdollPlayerRealistic.dll
+
+      - name: Upload DLL artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: RagdollPlayerRealistic-dll
+          path: out/RagdollPlayerRealistic.dll
+          retention-days: 14
+          if-no-files-found: error

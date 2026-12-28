@@ -1,0 +1,110 @@
+name: Generate File Listing
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  list:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Generate FILE_LISTING.txt
+        env:
+          GH_SERVER: ${{ github.server_url }}
+          GH_REPO:   ${{ github.repository }}
+          GH_BRANCH: ${{ github.ref_name }}
+        run: |
+          python3 - <<'PY'
+          import os
+          import urllib.parse
+          from pathlib import Path
+
+          SERVER = os.environ["GH_SERVER"]
+          REPO   = os.environ["GH_REPO"]
+          BRANCH = os.environ["GH_BRANCH"]
+          ROOT   = Path.cwd()
+
+          # Skip ONLY the .git directory (VCS metadata, not repo content).
+          # Every other file and directory is listed regardless of extension.
+          SKIP_DIRS = {".git"}
+
+          def is_skipped(rel: Path) -> bool:
+              return any(part in SKIP_DIRS for part in rel.parts)
+
+          def url_for(rel: Path, is_dir: bool = False) -> str:
+              kind = "tree" if is_dir else "blob"
+              encoded = "/".join(urllib.parse.quote(seg)
+                                 for seg in rel.as_posix().split("/"))
+              return f"{SERVER}/{REPO}/{kind}/{BRANCH}/{encoded}"
+
+          files = []
+          dirs  = []
+
+          for p in sorted(ROOT.rglob("*")):
+              rel = p.relative_to(ROOT)
+              if rel == Path("."):
+                  continue
+              if is_skipped(rel):
+                  continue
+              if p.is_file():
+                  try:
+                      size = p.stat().st_size
+                  except OSError:
+                      size = 0
+                  files.append((rel, size))
+              elif p.is_dir():
+                  dirs.append(rel)
+
+          out = []
+          out.append("# FILE_LISTING.txt")
+          out.append(f"# Repo:    {REPO}")
+          out.append(f"# Branch:  {BRANCH}")
+          out.append(f"# Server:  {SERVER}")
+          out.append("")
+          out.append("## Summary")
+          out.append(f"Total files:  {len(files)}")
+          out.append(f"Directories:  {len(dirs)}")
+          out.append("")
+          out.append("## Format: <size_bytes>  <path>  <github_url>")
+          out.append("")
+          out.append(f"## Files ({len(files)})")
+          out.append("")
+          for rel, size in files:
+              out.append(f"{size:>10}  {rel.as_posix()}  {url_for(rel)}")
+          out.append("")
+          out.append(f"## Directories ({len(dirs)})")
+          out.append("")
+          for d in dirs:
+              out.append(f"  {d.as_posix()}  {url_for(d, is_dir=True)}")
+
+          Path("FILE_LISTING.txt").write_text("\n".join(out) + "\n")
+          print(f"Wrote FILE_LISTING.txt: {len(out)} lines, "
+                f"{len(files)} files, {len(dirs)} dirs")
+          PY
+
+      - name: Commit FILE_LISTING.txt
+        run: |
+          git config user.name  "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add FILE_LISTING.txt
+          if git diff --cached --quiet; then
+            echo "No change."
+          else
+            git commit -m "Update FILE_LISTING.txt"
+            git push
+          fi
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: file-listing
+          path: FILE_LISTING.txt
+          if-no-files-found: error
