@@ -9,7 +9,7 @@ namespace RagdollPlayerRealistic;
 
 /// <summary>
 /// Ultra-optimized photorealistic blood engine tuned for Meta Quest standalone:
-/// - 1-draw-call batched decal mesh (140 max) with embedded 512x512 real blood PNG atlas
+/// - Pooled Quad decal ring buffer (72 max, lazy-allocated) using 4 embedded 256x256 real blood PNGs
 /// - Stretched liquid droplet jets (ParticleSystemRenderMode.Stretch) instead of fuzzy spheres
 /// - Zone-specific trauma:
 ///     * Arms: high-pressure brachial arterial spurting for ~9.5s as the arm moves
@@ -67,8 +67,8 @@ public static class BloodSystem
     private static int _woundCursor;
     private static int _runCursor;
 
-    private const int AtlasSize = 512;
-    private const int MaxDecals = 140;
+    private const int AtlasSize = 256;
+    private const int MaxDecals = 72;
     private const int MaxWounds = 16;
     private const int MaxRuns = 12;
     private const int MaxParticles = 220;

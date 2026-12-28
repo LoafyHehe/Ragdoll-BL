@@ -209,6 +209,7 @@ public static class TraumaOverlay
             if (existing != null)
                 Object.Destroy(existing);
 
+            MelonLogger.Msg("[RPR] Creating trauma overlay quads...");
             _root = new GameObject("RPR_TraumaOverlay");
             Object.DontDestroyOnLoad(_root);
 
@@ -232,9 +233,13 @@ public static class TraumaOverlay
     {
         GameObject go = GameObject.CreatePrimitive(PrimitiveType.Quad);
         go.name = name;
+        go.layer = 2; // Ignore Raycast
         Collider col = go.GetComponent<Collider>();
         if (col != null)
+        {
+            col.enabled = false;
             Object.Destroy(col);
+        }
 
         go.transform.SetParent(parent, false);
         go.transform.localPosition = new Vector3(0f, 0f, zOffset);
