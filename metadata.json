@@ -1,6 +1,6 @@
 {
-  "name": "",
-  "description": "",
+  "name": "Ragdoll Player Realistic",
+  "description": "BONELAB C# MelonLoader mod with optimized procedural blood, exit wounds, stumbling, and locational gunshot reactions.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

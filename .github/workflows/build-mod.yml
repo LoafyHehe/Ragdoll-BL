@@ -6,6 +6,7 @@ on:
     paths:
       - 'src/RagdollPlayerRealistic/**'
       - 'RagdollPlayerRealistic.sln'
+      - 'refs/**'
       - '.github/workflows/build-mod.yml'
   workflow_dispatch:
 
