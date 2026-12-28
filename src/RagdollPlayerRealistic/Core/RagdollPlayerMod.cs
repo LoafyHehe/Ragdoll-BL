@@ -234,9 +234,10 @@ public class RagdollPlayerMod : MelonMod
 
             try
             {
-                // 2. Locational gunshot physics + trauma/overlay/haptics
+                // 2. Locational gunshot physics + Euphoria behaviors + trauma/overlay/haptics
                 EnsureBodyCache(h.Rig);
                 InjuryController.RegisterHit(h.Rig, _bodyCache, h.Zone, h.HitPoint, h.ShotDir, h.Damage);
+                EuphoriaController.OnPlayerHit(h.Rig, _bodyCache, h.Zone, h.HitPoint, h.ShotDir, h.Damage, h.AttackTypeName);
                 TraumaState.OnPlayerHit(h.Zone, h.Damage);
 
                 if (logFirst)
@@ -251,11 +252,21 @@ public class RagdollPlayerMod : MelonMod
         _pendingHits.Clear();
     }
 
+    public static void TriggerTestShock()
+    {
+        RigManager rig = Player.RigManager;
+        if (rig == null || rig.physicsRig == null)
+            return;
+
+        EnsureBodyCache(rig);
+        EuphoriaController.TriggerTestShock(rig);
+    }
+
     public static void HealPlayerInjuries()
     {
         _pendingHits.Clear();
         StumbleController.Cancel(immediate: true);
-        ProceduralStumbleIK.Reset();
+        EuphoriaController.Reset();
         InjuryController.ResetAll(_bodyCache);
         TraumaState.Reset();
         IsModControllingRagdoll = false;
@@ -316,7 +327,7 @@ public class RagdollPlayerMod : MelonMod
 
         IsModControllingRagdoll = false;
         StumbleController.Cancel(immediate: true);
-        ProceduralStumbleIK.Stop(immediate: true);
+        EuphoriaController.Reset();
         InjuryController.ClearDownState(_bodyCache);
 
         PhysicsRig physicsRig = rig.physicsRig;
@@ -348,7 +359,7 @@ public class RagdollPlayerMod : MelonMod
             _lastStandUpTapTime = -10f;
             IsModControllingRagdoll = false;
             StumbleController.Cancel(immediate: true);
-            ProceduralStumbleIK.Reset();
+            EuphoriaController.OnLevelLoaded();
             RigCrouchController.Reset();
             InjuryController.ResetAll(_bodyCache);
             TraumaState.Reset();
@@ -382,10 +393,16 @@ public class RagdollPlayerMod : MelonMod
         _lastStandUpTapTime = -10f;
         IsModControllingRagdoll = false;
         StumbleController.Cancel(immediate: true);
-        ProceduralStumbleIK.Reset();
+        EuphoriaController.Reset();
         RigCrouchController.ClearImmediate();
         InjuryController.ResetAll(_bodyCache);
         TraumaState.Reset();
+    }
+
+    internal static RigBodyCache GetBodyCache(RigManager rig)
+    {
+        EnsureBodyCache(rig);
+        return _bodyCache;
     }
 
     private static void EnsureBodyCache(RigManager rig)

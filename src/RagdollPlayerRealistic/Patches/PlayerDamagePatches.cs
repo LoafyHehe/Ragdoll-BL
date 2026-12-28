@@ -38,7 +38,7 @@ public static class PlayerDamagePatches
                 || typeName.IndexOf("Bullet", StringComparison.OrdinalIgnoreCase) >= 0;
 
             // Ignore tiny environmental bumps so normal walking never triggers gunshots/blood
-            if (!isPiercing && damage < 2.0f)
+            if (!isPiercing && attackType != AttackType.Fire && damage < 2.0f)
                 return;
 
             Vector3 origin = attack.origin;

@@ -43,6 +43,15 @@ public static class ModConfig
     public static MelonPreferences_Entry<bool> PrefDirectionalDive { get; private set; }
     public static MelonPreferences_Entry<bool> PrefDoublePressStandUp { get; private set; }
 
+    // Delirium-inspired Euphoria active-ragdoll behavior prefs
+    public static MelonPreferences_Entry<bool> PrefEuphoriaEnabled { get; private set; }
+    public static MelonPreferences_Entry<bool> PrefEuphoriaFlinch { get; private set; }
+    public static MelonPreferences_Entry<bool> PrefEuphoriaCatchFall { get; private set; }
+    public static MelonPreferences_Entry<bool> PrefEuphoriaHighFall { get; private set; }
+    public static MelonPreferences_Entry<bool> PrefEuphoriaWrithe { get; private set; }
+    public static MelonPreferences_Entry<bool> PrefEuphoriaRecovery { get; private set; }
+    public static MelonPreferences_Entry<bool> PrefEuphoriaShock { get; private set; }
+
     // Fast cached runtime values (avoids dictionary lookups per frame)
     public static bool IsEnabled { get; private set; } = true;
     public static RagdollBinding Binding { get; private set; } = RagdollBinding.THUMBSTICK_PRESS;
@@ -70,6 +79,14 @@ public static class ModConfig
     public static bool DirectionalDive { get; private set; } = true;
     public static bool DoublePressStandUp { get; private set; }
 
+    public static bool EuphoriaEnabled { get; private set; } = true;
+    public static bool EuphoriaFlinch { get; private set; } = true;
+    public static bool EuphoriaCatchFall { get; private set; } = true;
+    public static bool EuphoriaHighFall { get; private set; } = true;
+    public static bool EuphoriaWrithe { get; private set; } = true;
+    public static bool EuphoriaRecovery { get; private set; } = true;
+    public static bool EuphoriaShock { get; private set; } = true;
+
     // BoneMenu handles for sync on PreferencesLoaded
     private static BoolElement _enabledEl;
     private static EnumElement _bindingEl;
@@ -93,6 +110,13 @@ public static class ModConfig
     private static BoolElement _blackoutEl;
     private static BoolElement _diveEl;
     private static BoolElement _doubleStandEl;
+    private static BoolElement _euphoriaEl;
+    private static BoolElement _euphoriaFlinchEl;
+    private static BoolElement _euphoriaCatchEl;
+    private static BoolElement _euphoriaHighFallEl;
+    private static BoolElement _euphoriaWritheEl;
+    private static BoolElement _euphoriaRecoveryEl;
+    private static BoolElement _euphoriaShockEl;
 
     public static void SetupPreferences()
     {
@@ -124,6 +148,14 @@ public static class ModConfig
         PrefDirectionalDive = Category.CreateEntry("DirectionalDive", true);
         PrefDoublePressStandUp = Category.CreateEntry("DoublePressStandUp", false);
 
+        PrefEuphoriaEnabled = Category.CreateEntry("EuphoriaEnabled", true);
+        PrefEuphoriaFlinch = Category.CreateEntry("EuphoriaFlinch", true);
+        PrefEuphoriaCatchFall = Category.CreateEntry("EuphoriaCatchFall", true);
+        PrefEuphoriaHighFall = Category.CreateEntry("EuphoriaHighFall", true);
+        PrefEuphoriaWrithe = Category.CreateEntry("EuphoriaWrithe", true);
+        PrefEuphoriaRecovery = Category.CreateEntry("EuphoriaRecovery", true);
+        PrefEuphoriaShock = Category.CreateEntry("EuphoriaShock", true);
+
         SyncFromPreferences();
         _setupComplete = true;
     }
@@ -136,6 +168,16 @@ public static class ModConfig
         _bindingEl = root.CreateEnum("Binding", Color.white, Binding, v => SaveEnum(PrefBinding, v, x => Binding = x));
         _handEl = root.CreateEnum("Hand", Color.green, Hand, v => SaveEnum(PrefHand, v, x => Hand = x));
         _modeEl = root.CreateEnum("Fall Mode", Color.cyan, Mode, v => SaveEnum(PrefMode, v, x => Mode = x));
+
+        Page euphoriaPage = root.CreatePage("Euphoria Physics", new Color(0.35f, 0.85f, 1.0f));
+        _euphoriaEl = euphoriaPage.CreateBool("Euphoria Enabled", Color.yellow, EuphoriaEnabled, v => Save(PrefEuphoriaEnabled, v, x => EuphoriaEnabled = x));
+        _euphoriaFlinchEl = euphoriaPage.CreateBool("Directional Flinch", Color.white, EuphoriaFlinch, v => Save(PrefEuphoriaFlinch, v, x => EuphoriaFlinch = x));
+        _euphoriaRecoveryEl = euphoriaPage.CreateBool("Stagger Auto-Recovery", new Color(0.55f, 1f, 0.55f), EuphoriaRecovery, v => Save(PrefEuphoriaRecovery, v, x => EuphoriaRecovery = x));
+        _euphoriaCatchEl = euphoriaPage.CreateBool("Catch Fall & Brace", Color.cyan, EuphoriaCatchFall, v => Save(PrefEuphoriaCatchFall, v, x => EuphoriaCatchFall = x));
+        _euphoriaHighFallEl = euphoriaPage.CreateBool("High Fall & Ledge Reach", new Color(0.65f, 0.85f, 1f), EuphoriaHighFall, v => Save(PrefEuphoriaHighFall, v, x => EuphoriaHighFall = x));
+        _euphoriaWritheEl = euphoriaPage.CreateBool("Downed Body Writhe", new Color(1f, 0.55f, 0.35f), EuphoriaWrithe, v => Save(PrefEuphoriaWrithe, v, x => EuphoriaWrithe = x));
+        _euphoriaShockEl = euphoriaPage.CreateBool("Shock / Taser Spasm", new Color(0.45f, 0.85f, 1f), EuphoriaShock, v => Save(PrefEuphoriaShock, v, x => EuphoriaShock = x));
+        euphoriaPage.CreateFunction("Test Shock Spasm", new Color(0.4f, 0.9f, 1f), RagdollPlayerMod.TriggerTestShock);
 
         Page stumblePage = root.CreatePage("Stumble & Injuries", new Color(1f, 0.55f, 0.2f));
         _stumbleEl = stumblePage.CreateBool("Procedural IK Stumble", Color.yellow, RealisticStumble, v => Save(PrefRealisticStumble, v, x => RealisticStumble = x));
@@ -194,6 +236,13 @@ public static class ModConfig
         if (_blackoutEl != null) _blackoutEl.Value = ImpactBlackout;
         if (_diveEl != null) _diveEl.Value = DirectionalDive;
         if (_doubleStandEl != null) _doubleStandEl.Value = DoublePressStandUp;
+        if (_euphoriaEl != null) _euphoriaEl.Value = EuphoriaEnabled;
+        if (_euphoriaFlinchEl != null) _euphoriaFlinchEl.Value = EuphoriaFlinch;
+        if (_euphoriaCatchEl != null) _euphoriaCatchEl.Value = EuphoriaCatchFall;
+        if (_euphoriaHighFallEl != null) _euphoriaHighFallEl.Value = EuphoriaHighFall;
+        if (_euphoriaWritheEl != null) _euphoriaWritheEl.Value = EuphoriaWrithe;
+        if (_euphoriaRecoveryEl != null) _euphoriaRecoveryEl.Value = EuphoriaRecovery;
+        if (_euphoriaShockEl != null) _euphoriaShockEl.Value = EuphoriaShock;
     }
 
     private static void SyncFromPreferences()
@@ -223,6 +272,14 @@ public static class ModConfig
         ImpactBlackout = PrefImpactBlackout.Value;
         DirectionalDive = PrefDirectionalDive.Value;
         DoublePressStandUp = PrefDoublePressStandUp.Value;
+
+        EuphoriaEnabled = PrefEuphoriaEnabled.Value;
+        EuphoriaFlinch = PrefEuphoriaFlinch.Value;
+        EuphoriaCatchFall = PrefEuphoriaCatchFall.Value;
+        EuphoriaHighFall = PrefEuphoriaHighFall.Value;
+        EuphoriaWrithe = PrefEuphoriaWrithe.Value;
+        EuphoriaRecovery = PrefEuphoriaRecovery.Value;
+        EuphoriaShock = PrefEuphoriaShock.Value;
     }
 
     private static void Save<T>(MelonPreferences_Entry<T> entry, T value, Action<T> setter)

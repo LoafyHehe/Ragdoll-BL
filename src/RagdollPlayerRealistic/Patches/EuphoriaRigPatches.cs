@@ -31,7 +31,7 @@ public static class EuphoriaRigPatches
                 if (rm == null || __instance != rm.physicsRig || rm.activeSeat)
                     return;
 
-                ProceduralStumbleIK.OnPhysicsFixedUpdate(rm, __instance, deltaTime);
+                EuphoriaController.OnPhysicsFixedUpdate(rm, __instance, RagdollPlayerMod.GetBodyCache(rm), deltaTime);
             }
             catch (Exception ex)
             {
@@ -59,7 +59,7 @@ public static class EuphoriaRigPatches
                 if (rm == null || inRig != rm.physicsRig || rm.activeSeat)
                     return;
 
-                ProceduralStumbleIK.OnArtOutputLateUpdate(rm, __instance, inRig);
+                EuphoriaController.OnArtOutputLateUpdate(rm, __instance, inRig);
             }
             catch (Exception ex)
             {

@@ -17,11 +17,28 @@ public static class StumbleController
     private static float _duration = 2.0f;
     private static float _nextFallbackPulseTime;
     private static float _lateralSign = 1f;
+    private static bool _recoverable;
     private static Vector3 _stumbleDir = Vector3.back;
     private static Vector3 _staggerVel = Vector3.zero;
     private static RigManager _targetRig;
 
-    public static void BeginNormalStumble(RigManager rig, float duration)
+    public static void BeginNormalStumble(RigManager rig, float duration, bool recoverable = false)
+    {
+        if (rig == null || rig.physicsRig == null)
+            return;
+
+        PhysicsRig physRig = rig.physicsRig;
+        Transform pelvis = physRig.m_pelvis != null ? physRig.m_pelvis : rig.transform;
+        Transform head = physRig.m_head != null ? physRig.m_head : pelvis;
+        Vector3 forward = Vector3.ProjectOnPlane(head.forward, Vector3.up);
+        if (forward.sqrMagnitude < 0.001f)
+            forward = Vector3.ProjectOnPlane(pelvis.forward, Vector3.up);
+
+        Vector3 dir = forward.sqrMagnitude > 0.001f ? -forward.normalized : Vector3.back;
+        BeginDirectionalStumble(rig, dir, duration, recoverable);
+    }
+
+    public static void BeginDirectionalStumble(RigManager rig, Vector3 pushDir, float duration, bool recoverable)
     {
         if (rig == null || rig.physicsRig == null)
             return;
@@ -31,6 +48,7 @@ public static class StumbleController
         _elapsed = 0f;
         _nextFallbackPulseTime = 0.26f;
         _lateralSign = Random.value > 0.5f ? 1f : -1f;
+        _recoverable = recoverable;
         IsBriefLegStumble = false;
         IsStumbling = true;
 
@@ -41,14 +59,13 @@ public static class StumbleController
             physRig.EnableBallLoco();
 
         Transform pelvis = physRig.m_pelvis != null ? physRig.m_pelvis : rig.transform;
-        Transform head = physRig.m_head != null ? physRig.m_head : pelvis;
-        Vector3 forward = Vector3.ProjectOnPlane(head.forward, Vector3.up);
-        if (forward.sqrMagnitude < 0.001f)
-            forward = Vector3.ProjectOnPlane(pelvis.forward, Vector3.up);
+        Vector3 flatDir = Vector3.ProjectOnPlane(pushDir, Vector3.up);
+        if (flatDir.sqrMagnitude < 0.001f)
+            flatDir = -Vector3.ProjectOnPlane(pelvis.forward, Vector3.up);
 
-        _stumbleDir = forward.sqrMagnitude > 0.001f ? -forward.normalized : Vector3.back;
+        _stumbleDir = flatDir.sqrMagnitude > 0.001f ? flatDir.normalized : Vector3.back;
         Vector3 rightAxis = Vector3.Cross(Vector3.up, _stumbleDir).normalized;
-        _staggerVel = _stumbleDir * 2.35f + rightAxis * (_lateralSign * 0.60f);
+        _staggerVel = _stumbleDir * (recoverable ? 1.85f : 2.35f) + rightAxis * (_lateralSign * 0.60f);
 
         ProceduralStumbleIK.Begin(rig, _stumbleDir, _lateralSign, _duration, isBriefLegStumble: false);
 
@@ -64,7 +81,7 @@ public static class StumbleController
         }
         if (pelvisRb != null)
         {
-            pelvisRb.AddForce(_stumbleDir * 2.0f + Vector3.down * 1.2f, ForceMode.VelocityChange);
+            pelvisRb.AddForce(_stumbleDir * (recoverable ? 1.45f : 2.0f) + Vector3.down * 1.2f, ForceMode.VelocityChange);
         }
     }
 
@@ -78,6 +95,7 @@ public static class StumbleController
         _elapsed = 0f;
         _nextFallbackPulseTime = 0.24f;
         _lateralSign = Random.value > 0.5f ? 1f : -1f;
+        _recoverable = true;
         IsBriefLegStumble = true;
         IsStumbling = true;
 
@@ -115,6 +133,7 @@ public static class StumbleController
         RigManager rig = _targetRig;
         IsStumbling = false;
         IsBriefLegStumble = false;
+        _recoverable = false;
         _elapsed = 0f;
         _staggerVel = Vector3.zero;
         _targetRig = null;
@@ -160,18 +179,38 @@ public static class StumbleController
             return;
         }
 
-        Vector3 curBack = -Vector3.ProjectOnPlane(head != null ? head.forward : pelvis.forward, Vector3.up);
-        if (curBack.sqrMagnitude > 0.01f)
-            _stumbleDir = Vector3.Slerp(_stumbleDir, curBack.normalized, fdt * 1.5f).normalized;
+        if (!_recoverable)
+        {
+            Vector3 curBack = -Vector3.ProjectOnPlane(head != null ? head.forward : pelvis.forward, Vector3.up);
+            if (curBack.sqrMagnitude > 0.01f)
+                _stumbleDir = Vector3.Slerp(_stumbleDir, curBack.normalized, fdt * 1.5f).normalized;
+        }
 
         ProceduralStumbleIK.UpdateStumbleDirection(_stumbleDir);
         Vector3 rightAxis = Vector3.Cross(Vector3.up, _stumbleDir).normalized;
 
-        RigCrouchController.SetBaseTarget(Mathf.Lerp(0.14f, 0.42f, progress * progress));
+        RigCrouchController.SetBaseTarget(Mathf.Lerp(0.14f, _recoverable ? 0.28f : 0.42f, progress * progress));
 
         Rigidbody pelvisRb = bodies.PelvisRb;
         Rigidbody chestRb = bodies.ChestRb;
         Rigidbody feetRb = physRig.rbFeet;
+
+        // Check real physical obstacle trip while stepping
+        if (ProceduralStumbleIK.ConsumeFootSnagEvent())
+        {
+            HapticsFeedback.PulseBoth(0.45f, 0.08f);
+            if (chestRb != null)
+            {
+                chestRb.AddForce(_stumbleDir * 1.8f + Vector3.down * 1.1f, ForceMode.VelocityChange);
+                chestRb.angularVelocity += rightAxis * 3.2f;
+            }
+            // Heavy obstacle snag drops a borderline stumble into full staggerFall
+            if (_elapsed > 0.45f && physRig.m_chest != null && Vector3.Angle(physRig.m_chest.up, Vector3.up) > 30f)
+            {
+                FinishFallOver(_targetRig, bodies, rightAxis);
+                return;
+            }
+        }
 
         bool planted = ProceduralStumbleIK.ConsumeStepPlantedEvent(out int footSide);
         if (!planted && _elapsed >= _nextFallbackPulseTime)
@@ -185,7 +224,7 @@ public static class StumbleController
         {
             _nextFallbackPulseTime = _elapsed + Mathf.Lerp(0.32f, 0.22f, progress);
             float sideDir = footSide == 0 ? -1f : 1f;
-            float lurchSpeed = Mathf.Lerp(1.90f, 3.35f, progress);
+            float lurchSpeed = Mathf.Lerp(_recoverable ? 1.55f : 1.90f, _recoverable ? 1.85f : 3.35f, progress);
             _staggerVel = _stumbleDir * lurchSpeed + rightAxis * (sideDir * Mathf.Lerp(0.45f, 1.15f, progress));
 
             RigCrouchController.TriggerDip(Mathf.Lerp(0.07f, 0.15f, progress));
@@ -197,18 +236,18 @@ public static class StumbleController
 
             if (pelvisRb != null)
             {
-                pelvisRb.AddForce(_stumbleDir * Mathf.Lerp(1.1f, 2.3f, progress) + Vector3.down * Mathf.Lerp(0.5f, 1.3f, progress), ForceMode.VelocityChange);
-                pelvisRb.angularVelocity += rightAxis * Mathf.Lerp(1.6f, 4.0f, progress);
+                pelvisRb.AddForce(_stumbleDir * Mathf.Lerp(1.0f, _recoverable ? 1.35f : 2.3f, progress) + Vector3.down * Mathf.Lerp(0.5f, 1.1f, progress), ForceMode.VelocityChange);
+                pelvisRb.angularVelocity += rightAxis * Mathf.Lerp(1.4f, _recoverable ? 2.4f : 4.0f, progress);
             }
 
             if (chestRb != null && chestRb != pelvisRb)
             {
-                chestRb.AddForce(_stumbleDir * Mathf.Lerp(1.4f, 2.7f, progress), ForceMode.VelocityChange);
-                chestRb.angularVelocity += rightAxis * Mathf.Lerp(2.0f, 4.8f, progress);
+                chestRb.AddForce(_stumbleDir * Mathf.Lerp(1.2f, _recoverable ? 1.6f : 2.7f, progress), ForceMode.VelocityChange);
+                chestRb.angularVelocity += rightAxis * Mathf.Lerp(1.8f, _recoverable ? 2.8f : 4.8f, progress);
             }
         }
 
-        _staggerVel = Vector3.MoveTowards(_staggerVel, _stumbleDir * Mathf.Lerp(0.9f, 2.0f, progress), fdt * 2.2f);
+        _staggerVel = Vector3.MoveTowards(_staggerVel, _stumbleDir * Mathf.Lerp(0.9f, _recoverable ? 1.1f : 2.0f, progress), fdt * 2.2f);
         if (feetRb != null && !feetRb.isKinematic)
         {
             Vector3 vel = feetRb.velocity;
@@ -217,15 +256,29 @@ public static class StumbleController
             feetRb.velocity = new Vector3(blended.x, vel.y, blended.z);
         }
 
-        float leanTorque = Mathf.Lerp(1.8f, 7.2f, progress * progress) * fdt;
+        float leanTorque = Mathf.Lerp(1.8f, _recoverable ? 3.8f : 7.2f, progress * progress) * fdt;
         if (pelvisRb != null)
             pelvisRb.angularVelocity += rightAxis * leanTorque;
         if (chestRb != null && chestRb != pelvisRb)
             chestRb.angularVelocity += rightAxis * (leanTorque * 1.25f);
 
-        if (_elapsed >= _duration)
+        // Euphoria bodyBalance check: severe tilt collapses early; stable recoverable stumbles catch themselves!
+        Transform chestTf = physRig.m_chest != null ? physRig.m_chest : pelvis;
+        float tiltDeg = Vector3.Angle(chestTf.up, Vector3.up);
+        float balanceErr = ProceduralStumbleIK.GetBalanceErrorMeters(physRig);
+
+        if (_recoverable && ModConfig.EuphoriaRecovery && progress >= 0.72f && tiltDeg < 24f && balanceErr < 0.28f)
         {
-            FinishFallOver(_targetRig, bodies, rightAxis);
+            Cancel(immediate: false);
+            return;
+        }
+
+        if ((tiltDeg > 44f && _elapsed > 0.35f) || _elapsed >= _duration)
+        {
+            if (_recoverable && ModConfig.EuphoriaRecovery && tiltDeg < 26f && balanceErr < 0.32f)
+                Cancel(immediate: false);
+            else
+                FinishFallOver(_targetRig, bodies, rightAxis);
         }
     }
 

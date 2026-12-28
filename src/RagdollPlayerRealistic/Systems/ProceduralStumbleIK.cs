@@ -55,6 +55,7 @@ public static class ProceduralStumbleIK
     private static Vector3 _swingTargetPos;
     private static Vector3 _swingTargetNormal = Vector3.up;
     private static int _pendingFootPlantEvent = -1;
+    private static bool _pendingFootSnagEvent;
     private static float _armFlailPhase;
     private static float _limpCycle;
 
@@ -71,6 +72,7 @@ public static class ProceduralStumbleIK
         _swingLeg = -1;
         _swingProgress = 1f;
         _pendingFootPlantEvent = -1;
+        _pendingFootSnagEvent = false;
         _drivesWeakened = false;
         _cachedRig = null;
     }
@@ -156,6 +158,27 @@ public static class ProceduralStumbleIK
         }
         footSide = -1;
         return false;
+    }
+
+    public static bool ConsumeFootSnagEvent()
+    {
+        if (_pendingFootSnagEvent)
+        {
+            _pendingFootSnagEvent = false;
+            return true;
+        }
+        return false;
+    }
+
+    public static float GetBalanceErrorMeters(PhysicsRig physRig)
+    {
+        if (!_feetInitialized || physRig == null || physRig.m_pelvis == null)
+            return 0f;
+
+        Vector3 flatVel = physRig.rbFeet != null ? Vector3.ProjectOnPlane(physRig.rbFeet.velocity, Vector3.up) : Vector3.zero;
+        Vector3 capture = physRig.m_pelvis.position + flatVel * 0.22f;
+        Vector3 footMid = (_leftFootPos + _rightFootPos) * 0.5f;
+        return Vector3.ProjectOnPlane(capture - footMid, Vector3.up).magnitude;
     }
 
     /// <summary>
@@ -397,6 +420,7 @@ public static class ProceduralStumbleIK
         float fdt)
     {
         // Assist the swinging physical foot rigidbody gently toward its parabolic IK step trajectory
+        // and detect real physical foot snags against world obstacles!
         if (_swingLeg == 0 && physRig.legLf != null && physRig.legLf.rbEnd != null && !physRig.legLf.rbEnd.isKinematic)
         {
             Vector3 err = leftFootTarget - physRig.legLf.rbEnd.position;
@@ -405,6 +429,8 @@ public static class ProceduralStumbleIK
                 Vector3 accel = Vector3.ClampMagnitude(err * 22f - physRig.legLf.rbEnd.velocity * 2.5f, 12f) * w;
                 physRig.legLf.rbEnd.AddForce(accel, ForceMode.Acceleration);
             }
+            if (_swingProgress > 0.35f && _swingProgress < 0.88f && err.magnitude > 0.28f && physRig.legLf.rbEnd.velocity.sqrMagnitude < 0.35f)
+                _pendingFootSnagEvent = true;
         }
         else if (_swingLeg == 1 && physRig.legRt != null && physRig.legRt.rbEnd != null && !physRig.legRt.rbEnd.isKinematic)
         {
@@ -414,6 +440,8 @@ public static class ProceduralStumbleIK
                 Vector3 accel = Vector3.ClampMagnitude(err * 22f - physRig.legRt.rbEnd.velocity * 2.5f, 12f) * w;
                 physRig.legRt.rbEnd.AddForce(accel, ForceMode.Acceleration);
             }
+            if (_swingProgress > 0.35f && _swingProgress < 0.88f && err.magnitude > 0.28f && physRig.legRt.rbEnd.velocity.sqrMagnitude < 0.35f)
+                _pendingFootSnagEvent = true;
         }
 
         // Physical free-hand Euphoria balance flail (only on hands NOT grabbing a weapon/object)
