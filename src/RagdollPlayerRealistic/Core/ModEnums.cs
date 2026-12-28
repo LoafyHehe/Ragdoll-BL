@@ -18,12 +18,6 @@ public enum RagdollHand
     LEFT_HAND
 }
 
-public enum PerformancePreset
-{
-    QUEST_STANDALONE,
-    PCVR_HIGH
-}
-
 public enum HitZone
 {
     Unknown,

@@ -151,6 +151,7 @@ public static class InjuryController
         _nextBothLegStumbleTime = 0f;
         _legHealTimer = 0f;
 
+        RigCrouchController.ClearImmediate();
         bodies?.RestoreDrags();
     }
 
@@ -158,6 +159,7 @@ public static class InjuryController
     {
         IsHeadshotDown = false;
         _headshotCurlTimer = 0f;
+        RigCrouchController.ClearImmediate();
         bodies?.RestoreDrags();
     }
 
@@ -173,6 +175,7 @@ public static class InjuryController
             return;
 
         PhysicsRig physRig = rig.physicsRig;
+        RigCrouchController.EnsureCached(rig, physRig);
         Vector3 dir = shotDirection.sqrMagnitude > 0.001f ? shotDirection.normalized : -physRig.m_pelvis.transform.forward;
         float strength = Mathf.Clamp(damage / 18f, 0.7f, 1.8f);
 
@@ -231,10 +234,12 @@ public static class InjuryController
         float sideSign = (RightLegWounds > LeftLegWounds) ? 1f : (LeftLegWounds > RightLegWounds ? -1f : (Random.value > 0.5f ? 1f : -1f));
         float severity = BothLegsInjured ? 1.55f : 0.85f;
 
+        // Visible crouched dip on every injured step
+        RigCrouchController.TriggerDip(BothLegsInjured ? 0.19f : 0.13f);
+
         if (bodies.PelvisRb != null)
         {
-            // Asymmetric dip & tilt on each step to feel like a real limp
-            bodies.PelvisRb.AddForce(Vector3.down * (2.2f * severity) + pelvis.right * (sideSign * 1.15f * severity), ForceMode.VelocityChange);
+            bodies.PelvisRb.AddForce(Vector3.down * (2.0f * severity) + pelvis.right * (sideSign * 1.05f * severity), ForceMode.VelocityChange);
         }
 
         // Leave an occasional blood drop when stepping with an injured leg
@@ -270,14 +275,32 @@ public static class InjuryController
             return;
         }
 
-        // 2. Chest shot: lock both arms onto the exact gunshot wound for 5 seconds
+        // 2. Chest shot: lock both arms onto the exact gunshot wound for 5 seconds + hunched crouch
         if (_chestClutchTimer > 0f)
         {
             _chestClutchTimer -= fdt;
             UpdateChestClutch(physRig, bodies);
         }
 
-        // 3. Leg injury: limp drag & bilateral stumble-overs
+        // 3. Drive smooth base crouch height when not actively stumbling
+        if (!StumbleController.IsStumbling)
+        {
+            float baseCrouch = 0f;
+            if (BothLegsInjured)
+                baseCrouch = 0.34f;
+            else if (HasInjuredLeg)
+                baseCrouch = 0.16f;
+
+            if (_chestClutchTimer > 0f)
+            {
+                float chestCrouch = 0.24f * Mathf.Clamp01(_chestClutchTimer / 1.5f);
+                if (chestCrouch > baseCrouch) baseCrouch = chestCrouch;
+            }
+
+            RigCrouchController.SetBaseTarget(baseCrouch);
+        }
+
+        // 4. Leg injury: crouched limp drag & knee-drop stumble-overs (legs stay firm!)
         if (HasInjuredLeg && !physRig.torso.shutdown && physRig.ballLocoEnabled && !StumbleController.IsStumbling)
         {
             UpdateLegLimp(rig, physRig, bodies, fdt);
@@ -286,14 +309,18 @@ public static class InjuryController
 
     private static void ApplyLegJolt(RigBodyCache bodies, PhysicsRig physRig, Vector3 dir, float sideSign, float strength)
     {
+        // Keep legs firm and drop straight into a knee-bent crouch instead of floppy spaghetti legs
+        physRig.KinematicLegs();
+        RigCrouchController.TriggerDip(BothLegsInjured ? 0.26f : 0.18f);
+
         Vector3 flatDir = Vector3.ProjectOnPlane(dir, Vector3.up).normalized;
         if (physRig.rbFeet != null)
-            physRig.rbFeet.AddForce(flatDir * (2.1f * strength), ForceMode.VelocityChange);
+            physRig.rbFeet.AddForce(flatDir * (1.8f * strength), ForceMode.VelocityChange);
 
         if (bodies.PelvisRb != null)
         {
-            bodies.PelvisRb.AddForce(flatDir * (2.2f * strength) + Vector3.down * (3.0f * strength), ForceMode.VelocityChange);
-            bodies.PelvisRb.angularVelocity += physRig.m_pelvis.transform.forward * (-sideSign * 2.8f * strength);
+            bodies.PelvisRb.AddForce(flatDir * (2.0f * strength) + Vector3.down * (2.6f * strength), ForceMode.VelocityChange);
+            bodies.PelvisRb.angularVelocity += physRig.m_pelvis.transform.forward * (-sideSign * 2.4f * strength);
         }
     }
 
@@ -345,11 +372,13 @@ public static class InjuryController
         }
 
         _chestClutchTimer = ModConfig.ChestHoldDuration;
+        RigCrouchController.TriggerDip(0.22f);
     }
 
     private static void TriggerHeadShot(RigManager rig, PhysicsRig physRig, RigBodyCache bodies, Vector3 dir)
     {
         StumbleController.Cancel();
+        RigCrouchController.ClearImmediate();
         _chestClutchTimer = 0f;
 
         IsHeadshotDown = true;
@@ -467,34 +496,35 @@ public static class InjuryController
             return;
 
         // Limp speed cap directly on locomotion ball
-        float maxSpeed = BothLegsInjured ? 1.55f : 2.65f;
+        float maxSpeed = BothLegsInjured ? 1.35f : 2.45f;
         if (speed > maxSpeed)
         {
             Vector3 clamped = flatVel * (maxSpeed / speed);
             locoRb.velocity = new Vector3(clamped.x, vel.y, clamped.z);
         }
 
-        // Asymmetric limp gait hitch (actually felt in VR every step!)
+        // Asymmetric crouched limp gait hitch (firm knees, zero flopping!)
         float prevSin = Mathf.Sin(_limpPhase);
-        _limpPhase += fdt * (BothLegsInjured ? 4.8f : 5.8f);
+        _limpPhase += fdt * (BothLegsInjured ? 4.6f : 5.6f);
         float curSin = Mathf.Sin(_limpPhase);
 
         float hurtSide = (RightLegWounds > LeftLegWounds) ? 1f : (LeftLegWounds > RightLegWounds ? -1f : (curSin >= 0f ? 1f : -1f));
 
-        // On each hurt-leg beat, fire a crisp downward & sideways limp hitch
+        // On each hurt-leg beat, dip down visibly into a crouched limp & tilt sideways
         if (prevSin <= 0.72f && curSin > 0.72f)
         {
             float sev = BothLegsInjured ? 1.55f : 0.9f;
-            Vector3 sideHitch = physRig.m_pelvis.transform.right * (hurtSide * 0.95f * sev);
-            Vector3 slowBurst = -flatVel.normalized * (0.75f * sev);
+            RigCrouchController.TriggerDip(BothLegsInjured ? 0.18f : 0.14f);
+            Vector3 sideHitch = physRig.m_pelvis.transform.right * (hurtSide * 0.85f * sev);
+            Vector3 slowBurst = -flatVel.normalized * (0.72f * sev);
 
             if (feetRb != null)
-                feetRb.AddForce(slowBurst + sideHitch * 0.55f, ForceMode.VelocityChange);
+                feetRb.AddForce(slowBurst + sideHitch * 0.45f, ForceMode.VelocityChange);
 
             if (pelvisRb != null)
             {
-                pelvisRb.AddForce(Vector3.down * (1.75f * sev) + sideHitch, ForceMode.VelocityChange);
-                pelvisRb.angularVelocity += physRig.m_pelvis.transform.forward * (-hurtSide * 2.2f * sev);
+                pelvisRb.AddForce(Vector3.down * (1.45f * sev) + sideHitch, ForceMode.VelocityChange);
+                pelvisRb.angularVelocity += physRig.m_pelvis.transform.forward * (-hurtSide * 2.1f * sev);
             }
         }
 

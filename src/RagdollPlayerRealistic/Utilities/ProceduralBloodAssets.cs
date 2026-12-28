@@ -5,10 +5,10 @@ using UnityEngine;
 namespace RagdollPlayerRealistic;
 
 /// <summary>
-/// Ultra-fast procedural 2x2 blood atlas generator (256x256 Quest / 512x512 PCVR).
+/// Ultra-fast procedural 2x2 blood atlas generator (256x256 Meta Quest standalone).
 /// Renders entirely inside a managed Color32[] array with bounding-box droplet stamping
 /// and fast inline 2-octave value noise, then bulk-uploads ONCE to Unity.
-/// Total generation time: ~2ms (Quest) / ~6ms (PCVR) — zero load-screen freeze!
+/// Total generation time: ~2ms — zero load-screen freeze!
 /// Atlas cells:
 ///   0 (0,0): High-velocity impact splatter burst with tapered tendrils &amp; crisp satellites
 ///   1 (1,0): Thick wet blood pool with undulating border, clot eddies &amp; dark meniscus rim

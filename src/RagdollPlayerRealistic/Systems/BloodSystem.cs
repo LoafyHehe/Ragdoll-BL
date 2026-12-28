@@ -8,8 +8,8 @@ using Random = UnityEngine.Random;
 namespace RagdollPlayerRealistic;
 
 /// <summary>
-/// Ultra-optimized high-detail procedural blood engine:
-/// - 1-draw-call batched decal mesh (160 Quest / 360 PCVR) with 512/1024 fBM blood atlas
+/// Ultra-optimized procedural blood engine tuned for Meta Quest standalone:
+/// - 1-draw-call batched decal mesh (140 max) with fast 256x256 organic blood atlas
 /// - Stretched liquid droplet jets (ParticleSystemRenderMode.Stretch) instead of fuzzy spheres
 /// - Zone-specific trauma:
 ///     * Arms: high-pressure brachial arterial spurting for ~9.5s as the arm moves
@@ -67,12 +67,12 @@ public static class BloodSystem
     private static int _woundCursor;
     private static int _runCursor;
 
-    private static int _atlasSize = 256;
-    private static int _maxDecals = 140;
-    private static int _maxWounds = 16;
-    private static int _maxRuns = 12;
-    private static int _maxParticles = 220;
-    private static int _sprayScale = 1;
+    private const int AtlasSize = 256;
+    private const int MaxDecals = 140;
+    private const int MaxWounds = 16;
+    private const int MaxRuns = 12;
+    private const int MaxParticles = 220;
+    private const int SprayScale = 1;
     private const int DefaultRaycastLayers = ~(1 << 2);
     private static int _worldRaycastMask = DefaultRaycastLayers;
 
@@ -80,34 +80,6 @@ public static class BloodSystem
     private static Transform _cachedPlayerRoot;
     private static int _raycastsThisFrame;
     private const int MaxRaycastsPerFrame = 3;
-
-    public static void ApplyPerformancePreset(PerformancePreset preset)
-    {
-        if (preset == PerformancePreset.PCVR_HIGH)
-        {
-            _atlasSize = 512;
-            _maxDecals = 320;
-            _maxWounds = 24;
-            _maxRuns = 28;
-            _maxParticles = 440;
-            _sprayScale = 2;
-        }
-        else
-        {
-            _atlasSize = 256;
-            _maxDecals = 140;
-            _maxWounds = 16;
-            _maxRuns = 12;
-            _maxParticles = 220;
-            _sprayScale = 1;
-        }
-
-        if (_isInitialized)
-        {
-            TearDown();
-            EnsurePool();
-        }
-    }
 
     public static void OnLevelLoaded()
     {
@@ -193,34 +165,34 @@ public static class BloodSystem
         if (isArm)
         {
             // High-pressure brachial arterial jet straight out of the arm
-            int jetDrops = Mathf.Clamp(Mathf.RoundToInt(14 * severity * _sprayScale), 10, 34);
+            int jetDrops = Mathf.Clamp(Mathf.RoundToInt(14 * severity * SprayScale), 10, 34);
             EmitConeSpray(hitPoint, entryNormal, jetDrops, halfAngleDeg: 15f, speedMin: 2.6f, speedMax: 5.2f * Mathf.Clamp(severity, 0.9f, 1.3f), oxy: entryOxy, fineMist: false, sizeScale: 1.05f);
             // Secondary fine bright crimson mist around entry
-            int mistDrops = Mathf.Clamp(Mathf.RoundToInt(8 * severity * _sprayScale), 6, 18);
+            int mistDrops = Mathf.Clamp(Mathf.RoundToInt(8 * severity * SprayScale), 6, 18);
             EmitConeSpray(hitPoint, entryNormal, mistDrops, halfAngleDeg: 34f, speedMin: 1.4f, speedMax: 3.1f, oxy: 0.92f, fineMist: true, sizeScale: 0.85f);
         }
         else if (isGut)
         {
             // Massive visceral gut spray (2.2x droplets, wide 40° cone, mixed dark venous + bright arterial mist)
-            int darkSpray = Mathf.Clamp(Mathf.RoundToInt(20 * severity * _sprayScale), 16, 48);
+            int darkSpray = Mathf.Clamp(Mathf.RoundToInt(20 * severity * SprayScale), 16, 48);
             EmitConeSpray(hitPoint, entryNormal, darkSpray, halfAngleDeg: 40f, speedMin: 1.6f, speedMax: 4.4f * Mathf.Clamp(severity, 0.9f, 1.25f), oxy: Random.Range(0.18f, 0.36f), fineMist: false, sizeScale: 1.25f);
-            int arterialMist = Mathf.Clamp(Mathf.RoundToInt(14 * severity * _sprayScale), 10, 32);
+            int arterialMist = Mathf.Clamp(Mathf.RoundToInt(14 * severity * SprayScale), 10, 32);
             EmitConeSpray(hitPoint, entryNormal, arterialMist, halfAngleDeg: 46f, speedMin: 1.2f, speedMax: 3.6f, oxy: Random.Range(0.72f, 0.90f), fineMist: true, sizeScale: 1.0f);
         }
         else if (isHead)
         {
             // Explosive crimson aerosol mist + sharp arterial droplets
-            int mistDrops = Mathf.Clamp(Mathf.RoundToInt(16 * severity * _sprayScale), 12, 36);
+            int mistDrops = Mathf.Clamp(Mathf.RoundToInt(16 * severity * SprayScale), 12, 36);
             EmitConeSpray(hitPoint, entryNormal, mistDrops, halfAngleDeg: 42f, speedMin: 1.5f, speedMax: 3.8f, oxy: 0.90f, fineMist: true, sizeScale: 0.92f);
-            int heavyDrops = Mathf.Clamp(Mathf.RoundToInt(10 * severity * _sprayScale), 8, 24);
+            int heavyDrops = Mathf.Clamp(Mathf.RoundToInt(10 * severity * SprayScale), 8, 24);
             EmitConeSpray(hitPoint, entryNormal, heavyDrops, halfAngleDeg: 28f, speedMin: 2.1f, speedMax: 4.4f, oxy: entryOxy, fineMist: false, sizeScale: 1.12f);
         }
         else
         {
             // Chest / leg high-detail burst
-            int entryDrops = Mathf.Clamp(Mathf.RoundToInt((isChest ? 14 : 10) * severity * _sprayScale), 8, 30);
+            int entryDrops = Mathf.Clamp(Mathf.RoundToInt((isChest ? 14 : 10) * severity * SprayScale), 8, 30);
             EmitConeSpray(hitPoint, entryNormal, entryDrops, halfAngleDeg: isChest ? 30f : 34f, speedMin: 1.6f, speedMax: 3.8f * Mathf.Clamp(severity, 0.85f, 1.25f), oxy: entryOxy, fineMist: false, sizeScale: 1.08f);
-            int mist = Mathf.Clamp(Mathf.RoundToInt(6 * severity * _sprayScale), 4, 16);
+            int mist = Mathf.Clamp(Mathf.RoundToInt(6 * severity * SprayScale), 4, 16);
             EmitConeSpray(hitPoint, entryNormal, mist, halfAngleDeg: 38f, speedMin: 1.1f, speedMax: 2.6f, oxy: Mathf.Clamp01(entryOxy + 0.14f), fineMist: true, sizeScale: 0.85f);
         }
 
@@ -256,19 +228,19 @@ public static class BloodSystem
             if (isGut)
             {
                 // Huge spraying exit plume for gut shots
-                int exitHeavy = Mathf.Clamp(Mathf.RoundToInt(24 * severity * _sprayScale), 18, 56);
+                int exitHeavy = Mathf.Clamp(Mathf.RoundToInt(24 * severity * SprayScale), 18, 56);
                 EmitConeSpray(exitPos, exitNormal, exitHeavy, halfAngleDeg: 36f, speedMin: 2.5f, speedMax: 5.8f * Mathf.Clamp(severity, 0.9f, 1.25f), oxy: exitOxy, fineMist: false, sizeScale: 1.3f);
-                int exitMist = Mathf.Clamp(Mathf.RoundToInt(14 * severity * _sprayScale), 10, 32);
+                int exitMist = Mathf.Clamp(Mathf.RoundToInt(14 * severity * SprayScale), 10, 32);
                 EmitConeSpray(exitPos, exitNormal, exitMist, halfAngleDeg: 44f, speedMin: 1.8f, speedMax: 4.2f, oxy: 0.80f, fineMist: true, sizeScale: 1.0f);
             }
             else if (isArm)
             {
-                int exitDrops = Mathf.Clamp(Mathf.RoundToInt(18 * severity * _sprayScale), 12, 42);
+                int exitDrops = Mathf.Clamp(Mathf.RoundToInt(18 * severity * SprayScale), 12, 42);
                 EmitConeSpray(exitPos, exitNormal, exitDrops, halfAngleDeg: 18f, speedMin: 3.0f, speedMax: 5.6f, oxy: exitOxy, fineMist: false, sizeScale: 1.12f);
             }
             else
             {
-                int exitDrops = Mathf.Clamp(Mathf.RoundToInt((isHead ? 20 : 16) * severity * _sprayScale), 12, 44);
+                int exitDrops = Mathf.Clamp(Mathf.RoundToInt((isHead ? 20 : 16) * severity * SprayScale), 12, 44);
                 EmitConeSpray(exitPos, exitNormal, exitDrops, halfAngleDeg: isHead ? 26f : 22f, speedMin: 3.2f, speedMax: 5.4f * Mathf.Clamp(severity, 0.9f, 1.25f), oxy: exitOxy, fineMist: false, sizeScale: 1.15f);
             }
 
@@ -396,7 +368,7 @@ public static class BloodSystem
                 bool isGut = w.Zone == HitZone.Pelvis;
 
                 int baseCount = isGut ? 7 : isArm ? 6 : 3;
-                int count = Mathf.Clamp(Mathf.RoundToInt((baseCount + 5 * spurtStrength) * _sprayScale), 3, 18);
+                int count = Mathf.Clamp(Mathf.RoundToInt((baseCount + 5 * spurtStrength) * SprayScale), 3, 18);
                 float spdMin = Mathf.Lerp(w.SpurtSpeedMin * 0.45f, w.SpurtSpeedMin, spurtStrength);
                 float spdMax = Mathf.Lerp(w.SpurtSpeedMax * 0.45f, w.SpurtSpeedMax, spurtStrength) * Mathf.Clamp(w.Severity, 0.85f, 1.35f);
 
@@ -924,7 +896,7 @@ public static class BloodSystem
         if (_isInitialized && _root != null && _particleSystem != null && _decalBatch != null)
             return;
 
-        ProceduralBloodAssets.EnsureInitialized(_atlasSize);
+        ProceduralBloodAssets.EnsureInitialized(AtlasSize);
         if (ProceduralBloodAssets.DecalMaterial == null || ProceduralBloodAssets.ParticleMaterial == null)
             return;
 
@@ -940,7 +912,7 @@ public static class BloodSystem
         main.playOnAwake = false;
         main.loop = false;
         main.simulationSpace = ParticleSystemSimulationSpace.World;
-        main.maxParticles = _maxParticles;
+        main.maxParticles = MaxParticles;
         main.gravityModifier = 1.55f;
         main.startSpeed = 0f;
         main.startSize = 0.03f;
@@ -958,10 +930,10 @@ public static class BloodSystem
         psRenderer.receiveShadows = false;
 
         // 2. Single-draw-call batched decal mesh (layered splatter clusters, pools, wall drip runs)
-        _decalBatch = new BloodDecalBatch(_root.transform, _maxDecals);
+        _decalBatch = new BloodDecalBatch(_root.transform, MaxDecals);
 
-        _wounds = new ActiveWound[_maxWounds];
-        _runs = new WallRun[_maxRuns];
+        _wounds = new ActiveWound[MaxWounds];
+        _runs = new WallRun[MaxRuns];
         _woundCursor = 0;
         _runCursor = 0;
         _isInitialized = true;

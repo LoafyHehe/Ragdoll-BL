@@ -1,7 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
-    <TargetFramework>net6.0</TargetFramework>
+    <TargetFramework>net8.0</TargetFramework>
     <OutputType>Library</OutputType>
     <AssemblyName>RagdollPlayerRealistic</AssemblyName>
     <RootNamespace>RagdollPlayerRealistic</RootNamespace>
@@ -21,19 +21,17 @@
   </PropertyGroup>
 
   <!--
-    Zero-setup CI & local builds using official public Patch 6 NuGet packages:
-      Bonelab.GameLibs.Steam 6.0.0 brings:
-        - LavaGang.MelonLoader 0.6.4
-        - Il2CppInterop.Runtime 1.4.5
-        - HarmonyX 2.13.0
-        - Assembly-CSharp, Il2CppSLZ.Marrow, Il2Cppmscorlib, Il2CppSystem*,
-          UnityEngine.CoreModule, UnityEngine.ParticleSystemModule, UnityEngine.PhysicsModule
+    Target: Meta Quest Standalone (LemonLoader / MelonLoader 0.7.x, .NET 8.0).
+    Note: No public Quest-only NuGet package exists, so Bonelab.GameLibs.Steam 6.0.1
+    is used strictly at compile time (PrivateAssets="all" ExcludeAssets="runtime")
+    to provide identical SLZ.Marrow / MelonLoader 0.7.0 IL2CPP API stubs.
+    Nothing from this package is bundled into RagdollPlayerRealistic.dll.
   -->
   <ItemGroup>
-    <PackageReference Include="Bonelab.GameLibs.Steam" Version="6.0.0" PrivateAssets="all" ExcludeAssets="runtime" />
+    <PackageReference Include="Bonelab.GameLibs.Steam" Version="6.0.1" PrivateAssets="all" ExcludeAssets="runtime" />
   </ItemGroup>
 
-  <!-- BoneLib 3.x (auto-downloaded in CI to refs/BoneLib.dll, or read from BONELAB_DIR/Mods locally) -->
+  <!-- Latest BoneLib (auto-downloaded in CI to refs/BoneLib.dll, or read locally) -->
   <ItemGroup Condition="'$(HasBoneLibRef)' == 'true'">
     <Reference Include="BoneLib">
       <HintPath>$(RefsDir)\BoneLib.dll</HintPath>

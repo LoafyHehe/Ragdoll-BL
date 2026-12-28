@@ -1,4 +1,4 @@
-name: Build Bonelab Mod DLL (Fast)
+name: Build Bonelab Standalone Mod DLL (.NET 8)
 
 on:
   push:
@@ -33,37 +33,48 @@ jobs:
         with:
           fetch-depth: 1
 
-      - name: Setup .NET 6 SDK
+      - name: Setup .NET 8 SDK
         uses: actions/setup-dotnet@v4
         with:
-          dotnet-version: '6.0.x'
+          dotnet-version: '8.0.x'
 
       - name: Cache NuGet packages
         uses: actions/cache@v4
         with:
           path: ~/.nuget/packages
-          key: nuget-${{ hashFiles('src/RagdollPlayerRealistic/RagdollPlayerRealistic.csproj') }}
+          key: nuget-net8-${{ hashFiles('src/RagdollPlayerRealistic/RagdollPlayerRealistic.csproj') }}
           restore-keys: |
-            nuget-
+            nuget-net8-
+
+      - name: Resolve latest BoneLib tag
+        id: bonelib_ver
+        run: |
+          TAG=$(curl -fsSL "https://api.github.com/repos/yowchap/BoneLib/releases/latest" | grep -o '"tag_name": *"[^"]*"' | head -n1 | cut -d'"' -f4 || true)
+          if [ -z "$TAG" ]; then
+            TAG="v3.2.2"
+          fi
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "Using BoneLib release: $TAG"
 
       - name: Cache BoneLib DLL
         uses: actions/cache@v4
         with:
           path: refs/BoneLib.dll
-          key: bonelib-v3.2.2
+          key: bonelib-${{ steps.bonelib_ver.outputs.tag }}
 
-      - name: Download BoneLib.dll (if not cached)
+      - name: Download latest BoneLib.dll (if not cached)
         run: |
           mkdir -p "$REFS_DIR"
           if [ ! -f "$REFS_DIR/BoneLib.dll" ]; then
-            echo "Downloading BoneLib v3.2.2..."
-            curl -fsSL -o /tmp/BoneLib.zip "https://github.com/yowchap/BoneLib/releases/download/v3.2.2/BoneLib.zip"
+            TAG="${{ steps.bonelib_ver.outputs.tag }}"
+            echo "Downloading BoneLib $TAG..."
+            curl -fsSL -o /tmp/BoneLib.zip "https://github.com/yowchap/BoneLib/releases/download/${TAG}/BoneLib.zip"
             unzip -qo -j /tmp/BoneLib.zip "Mods/BoneLib.dll" -d "$REFS_DIR"
             rm -f /tmp/BoneLib.zip
           fi
           ls -lh "$REFS_DIR/BoneLib.dll"
 
-      - name: Compile Release DLL
+      - name: Compile Release DLL (.NET 8 Standalone)
         run: |
           dotnet build src/RagdollPlayerRealistic/RagdollPlayerRealistic.csproj \
             --configuration Release \

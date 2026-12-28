@@ -76,6 +76,7 @@ public class RagdollPlayerMod : MelonMod
         float fdt = Time.fixedDeltaTime;
         StumbleController.FixedUpdate(fdt, _bodyCache);
         InjuryController.FixedUpdate(fdt, rig, _bodyCache);
+        RigCrouchController.FixedUpdate(fdt, rig, rig.physicsRig);
     }
 
     public static bool DisableFootstep(FootstepSFX sfx)
@@ -172,6 +173,7 @@ public class RagdollPlayerMod : MelonMod
     {
         _footsteps.Clear();
         StumbleController.Cancel();
+        RigCrouchController.Reset();
         InjuryController.ResetAll(_bodyCache);
         BloodSystem.OnLevelLoaded();
 
@@ -192,6 +194,7 @@ public class RagdollPlayerMod : MelonMod
     private void OnPlayerResurrected(RigManager rig)
     {
         StumbleController.Cancel();
+        RigCrouchController.ClearImmediate();
         InjuryController.ResetAll(_bodyCache);
     }
 
