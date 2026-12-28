@@ -346,6 +346,8 @@ public class RagdollPlayerMod : MelonMod
             IsModControllingRagdoll = false;
             StumbleController.Cancel(immediate: true);
             EuphoriaController.OnLevelLoaded();
+            NpcEuphoriaController.ClearAll();
+            VanillaBloodPatches.ClearAll();
             RagdollPhysicsEnhancer.Reset();
             RigCrouchController.Reset();
             InjuryController.ResetAll(_bodyCache);

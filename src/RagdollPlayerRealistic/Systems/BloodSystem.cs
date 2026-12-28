@@ -67,11 +67,11 @@ public static class BloodSystem
     private static int _woundCursor;
     private static int _runCursor;
 
-    private const int AtlasSize = 256;
-    private const int MaxDecals = 72;
-    private const int MaxWounds = 16;
-    private const int MaxRuns = 12;
-    private const int MaxParticles = 220;
+    private const int AtlasSize = ProceduralBloodAssets.AtlasSize;
+    private const int MaxDecals = 128;
+    private const int MaxWounds = 24;
+    private const int MaxRuns = 16;
+    private const int MaxParticles = 280;
     private const int SprayScale = 1;
     private const int DefaultRaycastLayers = ~(1 << 2);
     private static int _worldRaycastMask = DefaultRaycastLayers;
@@ -82,8 +82,10 @@ public static class BloodSystem
     private static bool _emitDisabled;
     private static Transform _cachedPlayerRoot;
     private static int _raycastsThisFrame;
-    private const int MaxRaycastsPerFrame = 3;
+    private const int MaxRaycastsPerFrame = 4;
     private static float _nextDragTrailTime;
+    private static float _nextMatHealthCheck;
+    private static float _lastNpcBloodTime;
 
     public static int ActiveWoundCount
     {
@@ -99,6 +101,7 @@ public static class BloodSystem
     public static void OnLevelLoaded()
     {
         TearDown();
+        BloodLightSampler.Clear();
         _cachedPlayerRoot = null;
         _emitDisabled = false;
         ComputeRaycastMask();
@@ -110,6 +113,7 @@ public static class BloodSystem
     public static void ClearAll()
     {
         _decalBatch?.Clear();
+        BloodLightSampler.Clear();
 
         for (int i = 0; i < _wounds.Length; i++)
             _wounds[i].Active = false;
@@ -315,6 +319,100 @@ public static class BloodSystem
     }
 
     /// <summary>
+    /// Emits Quest-budgeted procedural Euphoria blood from NPC gunshots/slashes/blunt trauma.
+    /// </summary>
+    public static void RegisterNpcHitBlood(
+        Transform anchor,
+        HitZone zone,
+        Vector3 hitPoint,
+        Vector3 hitNormal,
+        Vector3 shotDirection,
+        Collider hitCollider,
+        float damage,
+        string attackTypeName,
+        bool allowExitWound)
+    {
+        if (!ModConfig.IsEnabled || !ModConfig.BloodEnabled || !ModConfig.NpcBloodEnabled)
+            return;
+
+        if (_warmUpPending)
+            return;
+
+        EnsurePool();
+        if (!_isInitialized)
+            return;
+
+        if (!IsFinite(hitPoint))
+            return;
+
+        float now = Time.time;
+        float typeFactor = GetAttackTypeFactor(attackTypeName, allowExitWound);
+        if (typeFactor <= 0.15f)
+            return;
+
+        float severity = Mathf.Clamp((damage / 18f) * typeFactor, 0.45f, 1.85f);
+        Vector3 dir = shotDirection.sqrMagnitude > 0.0001f ? shotDirection.normalized : -hitNormal;
+        if (dir.sqrMagnitude < 0.0001f)
+            dir = Vector3.back;
+        Vector3 entryNormal = hitNormal.sqrMagnitude > 0.0001f ? hitNormal.normalized : -dir;
+
+        bool isArterial = zone == HitZone.Chest || zone == HitZone.Head || zone == HitZone.LeftArm || zone == HitZone.RightArm || zone == HitZone.Pelvis;
+        float oxy = zone == HitZone.Pelvis || zone == HitZone.LeftLeg || zone == HitZone.RightLeg
+            ? Random.Range(0.24f, 0.56f)
+            : Random.Range(0.76f, 0.96f);
+        Color wetCol = ProceduralBloodAssets.SampleWetColor(oxy);
+
+        int burstCount = Mathf.Clamp(Mathf.RoundToInt(9 * severity), 5, 18);
+        EmitConeSpray(hitPoint, entryNormal, burstCount, halfAngleDeg: 32f, speedMin: 1.4f, speedMax: 4.1f, oxy: oxy, fineMist: false, sizeScale: 0.95f);
+
+        bool canProject = (now - _lastNpcBloodTime) >= 0.05f;
+        if (canProject)
+        {
+            _lastNpcBloodTime = now;
+            TryProjectSplatterCluster(
+                hitPoint + entryNormal * 0.03f,
+                Vector3.down,
+                maxDist: 1.8f,
+                baseRadius: 0.068f * severity,
+                maxRadius: 0.19f * severity,
+                wetColor: wetCol,
+                coreCellIndex: zone == HitZone.Pelvis ? 0 : 1,
+                smearDir: Vector3.zero,
+                satelliteCount: 1,
+                allowWallRun: false,
+                bypassBudget: false);
+        }
+
+        if (allowExitWound && ModConfig.ExitWounds)
+        {
+            Vector3 exitPos = ComputeExitPoint(hitPoint, dir, hitCollider, out Vector3 exitNormal);
+            int exitDrops = Mathf.Clamp(Mathf.RoundToInt(11 * severity), 6, 20);
+            EmitConeSpray(exitPos, exitNormal, exitDrops, halfAngleDeg: 22f, speedMin: 2.6f, speedMax: 5.0f, oxy: 0.88f, fineMist: false, sizeScale: 1.05f);
+
+            if (canProject)
+            {
+                TryProjectSplatterCluster(
+                    exitPos + exitNormal * 0.03f,
+                    exitNormal,
+                    maxDist: 3.4f,
+                    baseRadius: 0.13f * severity,
+                    maxRadius: 0.30f * severity,
+                    wetColor: ProceduralBloodAssets.SampleWetColor(0.88f),
+                    coreCellIndex: 2,
+                    smearDir: exitNormal,
+                    satelliteCount: 2,
+                    allowWallRun: true,
+                    bypassBudget: false);
+            }
+        }
+
+        if (anchor != null && (isArterial || severity >= 0.85f))
+        {
+            AddWound(anchor, zone, hitPoint, entryNormal, severity * 0.80f, oxy, isArterial, isExitWound: allowExitWound && ModConfig.ExitWounds);
+        }
+    }
+
+    /// <summary>
     /// Leaves rich venous droplets on the floor when walking/limping with a bleeding leg.
     /// </summary>
     public static void OnInjuredFootstep(Vector3 footWorldPos)
@@ -364,6 +462,21 @@ public static class BloodSystem
 
         try
         {
+            if (now >= _nextMatHealthCheck)
+            {
+                _nextMatHealthCheck = now + 1.5f;
+                if (!ProceduralBloodAssets.IsHealthy())
+                {
+                    ProceduralBloodAssets.EnsureInitialized(AtlasSize);
+                    _decalBatch?.RefreshMaterial();
+                    if (_particleSystem != null && ProceduralBloodAssets.ParticleMaterial != null)
+                    {
+                        var r = _particleSystem.GetComponent<ParticleSystemRenderer>();
+                        if (r != null) r.sharedMaterial = ProceduralBloodAssets.ParticleMaterial;
+                    }
+                }
+            }
+
             if (ModConfig.BloodDrips)
             {
                 UpdateWounds(dt, now);
@@ -727,6 +840,10 @@ public static class BloodSystem
             return;
 
         if (_cachedPlayerRoot != null && hit.collider.transform.IsChildOf(_cachedPlayerRoot))
+            return;
+
+        // Avoid floating decals pinned onto moving NPC limbs
+        if (hit.collider.GetComponentInParent<Il2CppSLZ.Marrow.PuppetMasta.PuppetMaster>() != null)
             return;
 
         float now = Time.time;

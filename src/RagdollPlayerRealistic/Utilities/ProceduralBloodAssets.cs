@@ -1,56 +1,123 @@
+using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Reflection;
 using Il2CppInterop.Runtime.InteropTypes.Arrays;
 using MelonLoader;
 using UnityEngine;
+using UnityEngine.Rendering;
+using Object = UnityEngine.Object;
 
 namespace RagdollPlayerRealistic;
 
 /// <summary>
-/// Photorealistic blood texture &amp; shared material manager for Meta Quest standalone.
-/// Loads 4 embedded 256x256 PNG blood textures + 1 droplet PNG directly from RagdollBL.dll
-/// via ImageConversion.LoadImage (zero load freeze, zero UV atlas bleed) with procedural fallback.
-/// Cells:
-///   0: Photorealistic radial impact burst with sharp cast-off spikes &amp; satellite drops
-///   1: Thick glossy wet blood pool with meniscus rim highlight &amp; satellite beads
-///   2: Directional arterial spray fan with fine mist &amp; stretched comet streaks (+Y)
-///   3: Glossy meandering wall drip rivulets ending in teardrop beads (faded top edge)
+/// Optimized photorealistic blood texture &amp; material manager for Meta Quest standalone:
+/// - Packs all 4 blood decal styles into a SINGLE 1024x1024 (2x2 x 512px) mipmapped RGBA32 Atlas
+///   uploaded non-readable to GPU RAM (zero UV bleed via 6px padding + 1 material/1 draw call!).
+/// - Uses embedded photorealistic PNG assets normalized &amp; meniscus-enhanced on load, or
+///   builds crisp harmonic radial bursts, wet meniscus pools, directional spray fans, and
+///   teardrop wall drips procedurally if any PNG is missing.
+/// - Discovers live SLZ lit/wet shaders (e.g. SLZ/Decal Lit Parallax, SLZ/Lit MAS Transparent)
+///   and binds a wet mirror-smooth MAS map so blood reflects light realistically; falls back cleanly
+///   to URP Particles Unlit / Sprites/Default with BloodLightSampler probe shading.
 /// </summary>
 public static class ProceduralBloodAssets
 {
-    public const int DefaultAtlasSize = 256;
+    public const int CellSize = 512;
+    public const int AtlasSize = CellSize * 2; // 1024x1024 2x2 atlas
     public const int CellCount = 4;
-    public const int AgeStageCount = 3; // 0 = Bright Arterial, 1 = Rich Venous, 2 = Dried Burgundy
+    public const int AgeStageCount = 3; // Legacy fallback stage count
 
-    public static int CurrentAtlasSize { get; private set; } = DefaultAtlasSize;
+    public static int CurrentAtlasSize => AtlasSize;
 
-    // Rich, high-contrast real blood palette calibrated for our bright tintable PNG textures:
-    // Arterial (bright oxygenated crimson), Venous (deep maroon-oxblood), Dried (dark burgundy-brown)
-    public static readonly Color ArterialColor = new Color(0.84f, 0.042f, 0.034f, 0.96f);
-    public static readonly Color VenousColor = new Color(0.44f, 0.020f, 0.020f, 0.97f);
-    public static readonly Color DriedColor = new Color(0.18f, 0.015f, 0.014f, 0.90f);
+    // Tintable high-contrast liquid blood palette (driven smoothly per-vertex in batched mesh)
+    public static readonly Color ArterialColor = new Color(0.86f, 0.044f, 0.036f, 0.97f);
+    public static readonly Color VenousColor = new Color(0.42f, 0.018f, 0.018f, 0.98f);
+    public static readonly Color DriedColor = new Color(0.16f, 0.013f, 0.012f, 0.92f);
 
-    public static Texture2D[] CellTextures { get; private set; }
-    public static Material[,] DecalMaterials { get; private set; }
+    public static Texture2D AtlasTexture { get; private set; }
     public static Texture2D DropletTexture { get; private set; }
+    public static Texture2D WetMasTexture { get; private set; }
+
     public static Material DecalMaterial { get; private set; }
     public static Material ParticleMaterial { get; private set; }
+    public static bool DecalIsLit { get; private set; }
+    public static bool ParticleIsLit { get; private set; }
+
+    // Legacy array kept ONLY if batched dynamic mesh fails on an unsupported GPU and Quad fallback engages
+    public static Texture2D[] CellTextures { get; private set; }
+    public static Material[,] DecalMaterials { get; private set; }
 
     private static bool _initialized;
+
+    private static readonly string[] DecalShaderOrder =
+    {
+        "SLZ/Decal Lit Parallax",
+        "SLZ/Lit MAS Transparent",
+        "Universal Render Pipeline/Particles/Unlit (Particles)",
+        "Universal Render Pipeline/Particles/Unlit",
+        "Particles/Standard Unlit",
+        "Sprites/Default",
+        "Legacy Shaders/Particles/Alpha Blended",
+        "Unlit/Transparent"
+    };
+
+    private static readonly string[] ParticleShaderOrder =
+    {
+        "Universal Render Pipeline/Particles/Unlit (Particles)",
+        "Universal Render Pipeline/Particles/Unlit",
+        "Sprites/Default",
+        "Particles/Standard Unlit",
+        "SLZ/Lit MAS Transparent",
+        "Legacy Shaders/Particles/Alpha Blended",
+        "Unlit/Transparent"
+    };
+
+    private static readonly string[] BannedShaderTokens =
+    {
+        "additive", "add ", "hdradd", "mod2x", "distort", "skybox",
+        "glow", "emiss", "hologram", "laser", "forcefield", "highlight",
+        "star", "falloff", "error", "hidden/"
+    };
+
+    private static readonly string[] DisabledKeywords =
+    {
+        "_SOFTPARTICLES_ON",
+        "_FADING_ON",
+        "_CAMERAFADING_ON",
+        "_DISTORTION_ON",
+        "_FLIPBOOKBLENDING_ON",
+        "_FLIPBOOK_BLENDING",
+        "_EMISSION",
+        "_NORMALMAP",
+        "_PARALLAXMAP",
+        "_ALPHAMODULATE_ON",
+        "_ALPHAPREMULTIPLY_ON",
+        "_ADDITIVE_ON",
+        "_ALPHATEST_ON"
+    };
 
     public static Color SampleWetColor(float oxygenation)
     {
         return Color.Lerp(VenousColor, ArterialColor, Clamp01(oxygenation));
     }
 
-    public static Material GetDecalMaterial(int cellIndex, int ageStage)
+    public static Color EvaluateAgedColor(Color initialWet, float age01)
     {
-        if (DecalMaterials == null)
-            return DecalMaterial;
+        float t = Clamp01(age01);
+        float shaped = t * t * (3f - 2f * t);
+        return Color.Lerp(initialWet, DriedColor, shaped);
+    }
 
+    public static Rect GetCellUvRect(int cellIndex)
+    {
         int c = cellIndex & 3;
-        int s = ageStage < 0 ? 0 : (ageStage >= AgeStageCount ? AgeStageCount - 1 : ageStage);
-        return DecalMaterials[c, s] ?? DecalMaterial;
+        int gx = c & 1;
+        int gy = (c >> 1) & 1;
+        // Inset by 6px inside each 512px quadrant for zero bilinear mip bleeding across cells
+        const float pad = 6f / AtlasSize;
+        const float span = 0.5f - pad * 2f;
+        return new Rect(gx * 0.5f + pad, gy * 0.5f + pad, span, span);
     }
 
     public static int PickInitialAgeStage(Color wetColor)
@@ -67,19 +134,30 @@ public static class ProceduralBloodAssets
         return initialStage < 0 ? 0 : (initialStage > 2 ? 2 : initialStage);
     }
 
+    public static Material GetDecalMaterial(int cellIndex, int ageStage)
+    {
+        if (DecalMaterials != null)
+        {
+            int c = cellIndex & 3;
+            int s = ageStage < 0 ? 0 : (ageStage >= AgeStageCount ? AgeStageCount - 1 : ageStage);
+            if (DecalMaterials[c, s] != null)
+                return DecalMaterials[c, s];
+        }
+        return DecalMaterial;
+    }
+
     public static void EnsureInitialized()
     {
-        EnsureInitialized(DefaultAtlasSize);
+        EnsureInitialized(AtlasSize);
     }
 
     public static void EnsureInitialized(int _)
     {
         if (_initialized &&
-            DecalMaterial != null &&
-            ParticleMaterial != null &&
-            CellTextures != null &&
-            DecalMaterials != null &&
-            DropletTexture != null)
+            AtlasTexture != null &&
+            DropletTexture != null &&
+            IsMaterialHealthy(DecalMaterial) &&
+            IsMaterialHealthy(ParticleMaterial))
         {
             return;
         }
@@ -90,82 +168,91 @@ public static class ProceduralBloodAssets
         {
             var sw = System.Diagnostics.Stopwatch.StartNew();
 
-            CellTextures = new Texture2D[CellCount];
-            string[] fileNames =
-            {
-                "blood_burst.png",
-                "blood_pool.png",
-                "blood_spray.png",
-                "blood_drip.png"
-            };
-            string[] texNames =
-            {
-                "RPR_BloodBurst",
-                "RPR_BloodPool",
-                "RPR_BloodSpray",
-                "RPR_BloodDrip"
-            };
+            WetMasTexture = BuildWetMasTexture();
+            AtlasTexture = BuildCombinedAtlas(out int embeddedCount);
+            DropletTexture = TryLoadEmbeddedDropletTexture() ?? BuildLiquidDropletTexture(64);
 
-            int embeddedCount = 0;
-            for (int c = 0; c < CellCount; c++)
-            {
-                Texture2D loaded = TryLoadEmbeddedTexture(fileNames[c], texNames[c]);
-                if (loaded != null)
-                {
-                    CellTextures[c] = loaded;
-                    embeddedCount++;
-                }
-                else
-                {
-                    CellTextures[c] = BuildFallbackCellTexture(c, DefaultAtlasSize);
-                }
-            }
+            Dictionary<string, Material> sceneMats = IndexSceneMaterialsByShader();
 
-            CurrentAtlasSize = CellTextures[0] != null && CellTextures[0].width > 0
-                ? CellTextures[0].width
-                : DefaultAtlasSize;
+            DecalMaterial = BuildBestMaterial(
+                "RPR_BloodAtlas_Mat",
+                DecalShaderOrder,
+                sceneMats,
+                AtlasTexture,
+                renderQueue: 2998,
+                tint: Color.white,
+                out bool decalLit);
+            DecalIsLit = decalLit;
 
-            DropletTexture = TryLoadEmbeddedTexture("blood_drop.png", "RPR_BloodDrop")
-                ?? BuildLiquidDropletTexture(48);
+            ParticleMaterial = BuildBestMaterial(
+                "RPR_BloodParticle_Mat",
+                ParticleShaderOrder,
+                sceneMats,
+                DropletTexture,
+                renderQueue: 3004,
+                tint: Color.white,
+                out bool particleLit);
+            ParticleIsLit = particleLit;
 
-            Shader alphaShader = FindBestAlphaShader();
-            Color[] stageColors = { ArterialColor, VenousColor, DriedColor };
-            DecalMaterials = new Material[CellCount, AgeStageCount];
-
-            for (int c = 0; c < CellCount; c++)
-            {
-                for (int s = 0; s < AgeStageCount; s++)
-                {
-                    var mat = new Material(alphaShader)
-                    {
-                        name = $"RPR_DecalMat_c{c}_s{s}",
-                        mainTexture = CellTextures[c],
-                        color = stageColors[s]
-                    };
-                    TryConfigureTransparent(mat, renderQueue: 2995 + s, tint: stageColors[s]);
-                    DecalMaterials[c, s] = mat;
-                }
-            }
-
-            DecalMaterial = DecalMaterials[0, 0];
-
-            ParticleMaterial = new Material(alphaShader)
-            {
-                name = "RPR_BloodParticle_Mat",
-                mainTexture = DropletTexture,
-                color = Color.white
-            };
-            TryConfigureTransparent(ParticleMaterial, renderQueue: 3005, tint: Color.white);
-
-            _initialized = true;
+            _initialized = DecalMaterial != null && ParticleMaterial != null;
             sw.Stop();
-            MelonLogger.Msg($"[RPR] Blood textures ready ({embeddedCount}/4 embedded PNGs, {CurrentAtlasSize}px, shader={alphaShader?.name ?? "null"}) in {sw.ElapsedMilliseconds}ms.");
+
+            MelonLogger.Msg(
+                $"[RPR] Optimized blood assets ready ({embeddedCount}/4 embedded cells -> {AtlasSize}px mip atlas, " +
+                $"decalShader='{DecalMaterial?.shader?.name ?? "null"}' lit={DecalIsLit}, " +
+                $"particleShader='{ParticleMaterial?.shader?.name ?? "null"}') in {sw.ElapsedMilliseconds}ms.");
         }
-        catch (System.Exception ex)
+        catch (Exception ex)
         {
             MelonLogger.Error($"[RPR] Blood asset init failed: {ex}");
             _initialized = false;
         }
+    }
+
+    /// <summary>
+    /// Lazy-allocates per-cell/stage materials ONLY if dynamic mesh batching is unavailable on a device.
+    /// </summary>
+    public static void EnsureLegacyQuadFallbackReady()
+    {
+        if (DecalMaterials != null && CellTextures != null)
+            return;
+
+        CellTextures = new Texture2D[CellCount];
+        string[] files = { "blood_burst.png", "blood_pool.png", "blood_spray.png", "blood_drip.png" };
+        for (int c = 0; c < CellCount; c++)
+        {
+            CellTextures[c] = TryLoadEmbeddedRawTexture(files[c], $"RPR_FallbackCellTex_{c}")
+                ?? BuildProceduralCellTexture(c, 256);
+        }
+
+        Color[] stageColors = { ArterialColor, VenousColor, DriedColor };
+        DecalMaterials = new Material[CellCount, AgeStageCount];
+        Shader baseShader = DecalMaterial != null ? DecalMaterial.shader : FindFallbackAlphaShader();
+
+        for (int c = 0; c < CellCount; c++)
+        {
+            for (int s = 0; s < AgeStageCount; s++)
+            {
+                var mat = new Material(baseShader)
+                {
+                    name = $"RPR_QuadFallback_c{c}_s{s}",
+                    mainTexture = CellTextures[c],
+                    color = stageColors[s],
+                    hideFlags = HideFlags.DontUnloadUnusedAsset
+                };
+                ConfigureMaterial(mat, CellTextures[c], 2995 + s, stageColors[s]);
+                DecalMaterials[c, s] = mat;
+            }
+        }
+    }
+
+    public static bool IsHealthy()
+    {
+        return _initialized
+            && AtlasTexture != null
+            && DropletTexture != null
+            && IsMaterialHealthy(DecalMaterial)
+            && IsMaterialHealthy(ParticleMaterial);
     }
 
     public static void Dispose()
@@ -186,9 +273,6 @@ public static class ProceduralBloodAssets
             DecalMaterials = null;
         }
 
-        DecalMaterial = null;
-        if (ParticleMaterial != null) { Object.Destroy(ParticleMaterial); ParticleMaterial = null; }
-
         if (CellTextures != null)
         {
             for (int i = 0; i < CellTextures.Length; i++)
@@ -202,59 +286,160 @@ public static class ProceduralBloodAssets
             CellTextures = null;
         }
 
+        if (DecalMaterial != null) { Object.Destroy(DecalMaterial); DecalMaterial = null; }
+        if (ParticleMaterial != null) { Object.Destroy(ParticleMaterial); ParticleMaterial = null; }
+        if (AtlasTexture != null) { Object.Destroy(AtlasTexture); AtlasTexture = null; }
         if (DropletTexture != null) { Object.Destroy(DropletTexture); DropletTexture = null; }
+        if (WetMasTexture != null) { Object.Destroy(WetMasTexture); WetMasTexture = null; }
+
+        DecalIsLit = false;
+        ParticleIsLit = false;
         _initialized = false;
     }
 
-    internal static Shader FindBestAlphaShader()
+    private static Texture2D BuildCombinedAtlas(out int embeddedCount)
     {
-        string[] candidates =
+        embeddedCount = 0;
+        var atlasPixels = new Color32[AtlasSize * AtlasSize];
+        string[] fileNames = { "blood_burst.png", "blood_pool.png", "blood_spray.png", "blood_drip.png" };
+
+        for (int c = 0; c < CellCount; c++)
         {
-            "Universal Render Pipeline/Particles/Unlit",
-            "Particles/Standard Unlit",
-            "Sprites/Default",
-            "Legacy Shaders/Particles/Alpha Blended",
-            "Unlit/Transparent",
-            "Unlit/Color"
+            int ox = (c & 1) * CellSize;
+            int oy = ((c >> 1) & 1) * CellSize;
+
+            Color32[] cellBuf = TryDecodeEmbeddedToBuffer(fileNames[c], CellSize);
+            if (cellBuf != null)
+            {
+                embeddedCount++;
+                BlitCellWithPadding(cellBuf, CellSize, atlasPixels, AtlasSize, ox, oy);
+            }
+            else
+            {
+                PaintProceduralCellIntoAtlas(atlasPixels, AtlasSize, CellSize, ox, oy, c);
+            }
+        }
+
+        var tex = new Texture2D(AtlasSize, AtlasSize, TextureFormat.RGBA32, true)
+        {
+            name = "RPR_BloodAtlas1024",
+            wrapMode = TextureWrapMode.Clamp,
+            filterMode = FilterMode.Bilinear,
+            anisoLevel = 4,
+            hideFlags = HideFlags.DontUnloadUnusedAsset
         };
 
-        for (int i = 0; i < candidates.Length; i++)
-        {
-            Shader s = Shader.Find(candidates[i]);
-            if (s != null)
-                return s;
-        }
+        Il2CppStructArray<Color32> upload = new Il2CppStructArray<Color32>(atlasPixels.Length);
+        for (int i = 0; i < atlasPixels.Length; i++)
+            upload[i] = atlasPixels[i];
 
-        return Shader.Find("Standard");
+        tex.SetPixels32(upload);
+        // Generate mipmaps for crisp Quest VR distance filtering and drop CPU pixel copy immediately
+        tex.Apply(updateMipmaps: true, makeNoLongerReadable: true);
+        return tex;
     }
 
-    internal static void TryConfigureTransparent(Material mat, int renderQueue)
+    private static Color32[] TryDecodeEmbeddedToBuffer(string fileSuffix, int targetSize)
     {
-        TryConfigureTransparent(mat, renderQueue, Color.white);
-    }
+        Texture2D raw = TryLoadEmbeddedRawTexture(fileSuffix, "RPR_TempDecode", makeNoLongerReadable: false);
+        if (raw == null)
+            return null;
 
-    internal static void TryConfigureTransparent(Material mat, int renderQueue, Color tint)
-    {
-        if (mat == null) return;
-        mat.renderQueue = renderQueue;
-        if (mat.HasProperty("_BaseMap")) mat.SetTexture("_BaseMap", mat.mainTexture);
-        if (mat.HasProperty("_BaseColor")) mat.SetColor("_BaseColor", tint);
-        if (mat.HasProperty("_Color")) mat.SetColor("_Color", tint);
-        if (mat.HasProperty("_Surface"))
+        try
         {
-            mat.SetFloat("_Surface", 1f);
-            if (mat.HasProperty("_Blend")) mat.SetFloat("_Blend", 0f);
-            if (mat.HasProperty("_ZWrite")) mat.SetFloat("_ZWrite", 0f);
-            if (mat.HasProperty("_AlphaClip")) mat.SetFloat("_AlphaClip", 0f);
-            if (mat.HasProperty("_SrcBlend")) mat.SetFloat("_SrcBlend", (float)UnityEngine.Rendering.BlendMode.SrcAlpha);
-            if (mat.HasProperty("_DstBlend")) mat.SetFloat("_DstBlend", (float)UnityEngine.Rendering.BlendMode.OneMinusSrcAlpha);
-            mat.EnableKeyword("_SURFACE_TYPE_TRANSPARENT");
-            mat.DisableKeyword("_ALPHATEST_ON");
+            int w = raw.width;
+            int h = raw.height;
+            Il2CppStructArray<Color32> src = raw.GetPixels32();
+            if (src == null || src.Length < w * h)
+                return null;
+
+            var dst = new Color32[targetSize * targetSize];
+            float invScaleX = w / (float)targetSize;
+            float invScaleY = h / (float)targetSize;
+
+            for (int y = 0; y < targetSize; y++)
+            {
+                float sy = (y + 0.5f) * invScaleY - 0.5f;
+                int y0 = Mathf.Clamp((int)MathF.Floor(sy), 0, h - 1);
+                int y1 = Mathf.Clamp(y0 + 1, 0, h - 1);
+                float fy = sy - y0;
+
+                for (int x = 0; x < targetSize; x++)
+                {
+                    float sx = (x + 0.5f) * invScaleX - 0.5f;
+                    int x0 = Mathf.Clamp((int)MathF.Floor(sx), 0, w - 1);
+                    int x1 = Mathf.Clamp(x0 + 1, 0, w - 1);
+                    float fx = sx - x0;
+
+                    Color32 c00 = src[y0 * w + x0];
+                    Color32 c10 = src[y0 * w + x1];
+                    Color32 c01 = src[y1 * w + x0];
+                    Color32 c11 = src[y1 * w + x1];
+
+                    float r = Bilerp(c00.r, c10.r, c01.r, c11.r, fx, fy);
+                    float g = Bilerp(c00.g, c10.g, c01.g, c11.g, fx, fy);
+                    float b = Bilerp(c00.b, c10.b, c01.b, c11.b, fx, fy);
+                    float a = Bilerp(c00.a, c10.a, c01.a, c11.a, fx, fy);
+
+                    dst[y * targetSize + x] = new Color32(ToByte(r / 255f), ToByte(g / 255f), ToByte(b / 255f), ToByte(a / 255f));
+                }
+            }
+
+            return dst;
         }
-        if (mat.HasProperty("_Cull")) mat.SetFloat("_Cull", 0f);
+        catch
+        {
+            return null;
+        }
+        finally
+        {
+            Object.Destroy(raw);
+        }
     }
 
-    private static Texture2D TryLoadEmbeddedTexture(string fileSuffix, string textureName)
+    private static void BlitCellWithPadding(Color32[] src, int cellSize, Color32[] atlas, int atlasSize, int ox, int oy)
+    {
+        const int clearMargin = 2;
+        for (int y = 0; y < cellSize; y++)
+        {
+            int dstRow = (oy + y) * atlasSize + ox;
+            int srcRow = y * cellSize;
+            bool borderY = y < clearMargin || y >= cellSize - clearMargin;
+            for (int x = 0; x < cellSize; x++)
+            {
+                if (borderY || x < clearMargin || x >= cellSize - clearMargin)
+                {
+                    atlas[dstRow + x] = default;
+                }
+                else
+                {
+                    atlas[dstRow + x] = src[srcRow + x];
+                }
+            }
+        }
+    }
+
+    private static Texture2D TryLoadEmbeddedDropletTexture()
+    {
+        Texture2D raw = TryLoadEmbeddedRawTexture("blood_drop.png", "RPR_BloodDrop", makeNoLongerReadable: false);
+        if (raw == null)
+            return null;
+
+        try
+        {
+            // Re-upload with mipmaps + non-readable for Quest GPU memory efficiency
+            raw.wrapMode = TextureWrapMode.Clamp;
+            raw.filterMode = FilterMode.Bilinear;
+            raw.Apply(updateMipmaps: true, makeNoLongerReadable: true);
+            return raw;
+        }
+        catch
+        {
+            return raw;
+        }
+    }
+
+    private static Texture2D TryLoadEmbeddedRawTexture(string fileSuffix, string textureName, bool makeNoLongerReadable = true)
     {
         try
         {
@@ -263,7 +448,7 @@ public static class ProceduralBloodAssets
             string matched = null;
             for (int i = 0; i < names.Length; i++)
             {
-                if (names[i].EndsWith(fileSuffix, System.StringComparison.OrdinalIgnoreCase))
+                if (names[i].EndsWith(fileSuffix, StringComparison.OrdinalIgnoreCase))
                 {
                     matched = names[i];
                     break;
@@ -271,10 +456,7 @@ public static class ProceduralBloodAssets
             }
 
             if (matched == null)
-            {
-                MelonLogger.Warning($"[RPR] Embedded texture not found: {fileSuffix}");
                 return null;
-            }
 
             using Stream stream = asm.GetManifestResourceStream(matched);
             if (stream == null)
@@ -286,63 +468,365 @@ public static class ProceduralBloodAssets
             if (bytes.Length < 16)
                 return null;
 
-            var tex = new Texture2D(2, 2, TextureFormat.RGBA32, false)
+            var tex = new Texture2D(2, 2, TextureFormat.RGBA32, true)
             {
                 name = textureName,
                 filterMode = FilterMode.Bilinear,
-                wrapMode = TextureWrapMode.Clamp
+                wrapMode = TextureWrapMode.Clamp,
+                hideFlags = HideFlags.DontUnloadUnusedAsset
             };
 
             Il2CppStructArray<byte> upload = bytes;
-            bool ok = ImageConversion.LoadImage(tex, upload, false);
+            bool ok = ImageConversion.LoadImage(tex, upload, makeNoLongerReadable);
             if (!ok || tex.width <= 2 || tex.height <= 2)
             {
                 Object.Destroy(tex);
-                MelonLogger.Warning($"[RPR] ImageConversion.LoadImage failed for {fileSuffix}");
                 return null;
             }
 
-            tex.filterMode = FilterMode.Bilinear;
-            tex.wrapMode = TextureWrapMode.Clamp;
             return tex;
         }
-        catch (System.Exception ex)
+        catch (Exception ex)
         {
             MelonLogger.Warning($"[RPR] Failed loading embedded texture {fileSuffix}: {ex.Message}");
             return null;
         }
     }
 
-    private static Texture2D BuildFallbackCellTexture(int cellIndex, int size)
+    private static Material BuildBestMaterial(
+        string name,
+        string[] shaderPriority,
+        Dictionary<string, Material> sceneMats,
+        Texture2D tex,
+        int renderQueue,
+        Color tint,
+        out bool isLit)
     {
-        var buf = new Color32[size * size];
-        switch (cellIndex)
+        isLit = false;
+
+        for (int i = 0; i < shaderPriority.Length; i++)
         {
-            case 0: DrawImpactBurstCell(buf, size, size, 0, 0, 1337); break;
-            case 1: DrawBloodPoolCell(buf, size, size, 0, 0, 4201); break;
-            case 2: DrawSprayFanCell(buf, size, size, 0, 0, 7919); break;
-            default: DrawDripStreakCell(buf, size, size, 0, 0, 9157); break;
+            string shaderName = shaderPriority[i];
+            Material mat = TryCreateMaterialFromShader(name, shaderName, sceneMats);
+            if (mat == null)
+                continue;
+
+            ConfigureMaterial(mat, tex, renderQueue, tint);
+            isLit = IsLitShader(mat.shader);
+            return mat;
         }
 
-        var tex = new Texture2D(size, size, TextureFormat.RGBA32, false)
+        // Last resort: clone any non-banned transparent scene material
+        foreach (KeyValuePair<string, Material> kv in sceneMats)
         {
-            name = $"RPR_FallbackCell_{cellIndex}",
-            filterMode = FilterMode.Bilinear,
-            wrapMode = TextureWrapMode.Clamp
+            if (kv.Value == null || IsBannedShader(kv.Key))
+                continue;
+            if (kv.Value.renderQueue < 2500)
+                continue;
+
+            var fallback = new Material(kv.Value)
+            {
+                name = name,
+                hideFlags = HideFlags.DontUnloadUnusedAsset
+            };
+            ConfigureMaterial(fallback, tex, renderQueue, tint);
+            isLit = IsLitShader(fallback.shader);
+            return fallback;
+        }
+
+        Shader lastShader = FindFallbackAlphaShader();
+        if (lastShader == null)
+            return null;
+
+        var basic = new Material(lastShader)
+        {
+            name = name,
+            hideFlags = HideFlags.DontUnloadUnusedAsset
         };
-        Il2CppStructArray<Color32> upload = buf;
-        tex.SetPixels32(upload);
-        tex.Apply(false, false);
+        ConfigureMaterial(basic, tex, renderQueue, tint);
+        isLit = false;
+        return basic;
+    }
+
+    private static Material TryCreateMaterialFromShader(string name, string shaderName, Dictionary<string, Material> sceneMats)
+    {
+        if (sceneMats.TryGetValue(shaderName, out Material liveMat) && liveMat != null)
+        {
+            var cloned = new Material(liveMat)
+            {
+                name = name,
+                hideFlags = HideFlags.DontUnloadUnusedAsset
+            };
+            if (IsMaterialHealthy(cloned))
+                return cloned;
+            Object.Destroy(cloned);
+        }
+
+        Shader s = Shader.Find(shaderName);
+        if (s == null || !s.isSupported)
+            return null;
+
+        var created = new Material(s)
+        {
+            name = name,
+            hideFlags = HideFlags.DontUnloadUnusedAsset
+        };
+        return created;
+    }
+
+    private static void ConfigureMaterial(Material mat, Texture2D tex, int renderQueue, Color tint)
+    {
+        if (mat == null)
+            return;
+
+        for (int i = 0; i < DisabledKeywords.Length; i++)
+        {
+            try { mat.DisableKeyword(DisabledKeywords[i]); } catch { }
+        }
+
+        try
+        {
+            mat.EnableKeyword("_SURFACE_TYPE_TRANSPARENT");
+            mat.SetOverrideTag("RenderType", "Transparent");
+        }
+        catch { }
+
+        SetFloatSafe(mat, "_Surface", 1f);
+        SetFloatSafe(mat, "_Blend", 0f);
+        SetFloatSafe(mat, "_BlendOp", 0f);
+        SetFloatSafe(mat, "_SrcBlend", (float)BlendMode.SrcAlpha);
+        SetFloatSafe(mat, "_DstBlend", (float)BlendMode.OneMinusSrcAlpha);
+        SetFloatSafe(mat, "_SrcBlendAlpha", (float)BlendMode.One);
+        SetFloatSafe(mat, "_DstBlendAlpha", (float)BlendMode.OneMinusSrcAlpha);
+        SetFloatSafe(mat, "_ZWrite", 0f);
+        SetFloatSafe(mat, "_AlphaClip", 0f);
+        SetFloatSafe(mat, "_Cull", 0f);
+
+        // Configure shader properties dynamically (handles SLZ/Lit MAS Transparent + URP + Sprites cleanly)
+        Shader shader = mat.shader;
+        int propCount = 0;
+        try { propCount = shader != null ? shader.GetPropertyCount() : 0; } catch { }
+
+        bool setMainTex = false;
+        for (int p = 0; p < propCount; p++)
+        {
+            string propName;
+            ShaderPropertyType propType;
+            try
+            {
+                propName = shader.GetPropertyName(p);
+                propType = shader.GetPropertyType(p);
+            }
+            catch { continue; }
+
+            string lower = propName.ToLowerInvariant();
+            if (propType == ShaderPropertyType.Texture)
+            {
+                if (IsMainTexName(lower))
+                {
+                    mat.SetTexture(propName, tex);
+                    mat.SetTextureScale(propName, Vector2.one);
+                    mat.SetTextureOffset(propName, Vector2.zero);
+                    setMainTex = true;
+                }
+                else if (lower.Contains("mas") || lower.Contains("metallicsmooth") || lower.Contains("metallicgloss"))
+                {
+                    mat.SetTexture(propName, WetMasTexture);
+                }
+                else
+                {
+                    mat.SetTexture(propName, null);
+                }
+            }
+            else if (propType == ShaderPropertyType.Color)
+            {
+                if (lower.Contains("emiss"))
+                    mat.SetColor(propName, Color.black);
+                else if (lower == "_basecolor" || lower == "_color" || lower == "_tintcolor" || lower == "_maincolor")
+                    mat.SetColor(propName, tint);
+            }
+            else if (propType == ShaderPropertyType.Float || propType == ShaderPropertyType.Range)
+            {
+                if (lower.Contains("parallax") || lower.Contains("height") || lower.Contains("distort")
+                    || lower.Contains("soft") || lower.Contains("fade") || lower.Contains("emiss")
+                    || lower.Contains("flipbook") || lower.Contains("metal")
+                    || lower.Contains("bumpscale") || lower.Contains("normalstrength"))
+                {
+                    mat.SetFloat(propName, 0f);
+                }
+                else if (lower.Contains("smooth") || lower.Contains("gloss"))
+                {
+                    // Glossy wet liquid blood sheen on lit SLZ shaders
+                    mat.SetFloat(propName, 0.84f);
+                }
+            }
+        }
+
+        if (!setMainTex)
+        {
+            if (mat.HasProperty("_BaseMap")) { mat.SetTexture("_BaseMap", tex); setMainTex = true; }
+            if (mat.HasProperty("_MainTex")) { mat.SetTexture("_MainTex", tex); setMainTex = true; }
+            if (!setMainTex) mat.mainTexture = tex;
+        }
+
+        if (mat.HasProperty("_BaseColor")) mat.SetColor("_BaseColor", tint);
+        if (mat.HasProperty("_Color")) mat.SetColor("_Color", tint);
+
+        mat.renderQueue = renderQueue;
+        mat.enableInstancing = true;
+    }
+
+    private static Texture2D BuildWetMasTexture()
+    {
+        // R=0 (non-metallic), G=255 (unused/AO=1), B=225 (high glossy smoothness), A=225
+        var tex = new Texture2D(4, 4, TextureFormat.RGBA32, false, true)
+        {
+            name = "RPR_BloodWetMAS",
+            hideFlags = HideFlags.DontUnloadUnusedAsset
+        };
+        var px = new Il2CppStructArray<Color32>(16);
+        var wet = new Color32(0, 255, 225, 225);
+        for (int i = 0; i < 16; i++) px[i] = wet;
+        tex.SetPixels32(px);
+        tex.Apply(false, true);
         return tex;
     }
 
-    private static void DrawImpactBurstCell(
-        Color32[] buf,
-        int atlasSize,
-        int cellSize,
-        int ox,
-        int oy,
-        int seed)
+    private static Dictionary<string, Material> IndexSceneMaterialsByShader()
+    {
+        var map = new Dictionary<string, Material>(StringComparer.Ordinal);
+        try
+        {
+            Il2CppArrayBase<Material> all = Resources.FindObjectsOfTypeAll<Material>();
+            if (all == null)
+                return map;
+
+            for (int i = 0; i < all.Length; i++)
+            {
+                Material m = all[i];
+                if (m == null)
+                    continue;
+                try
+                {
+                    Shader sh = m.shader;
+                    if (sh == null || !sh.isSupported)
+                        continue;
+                    string sName = sh.name;
+                    if (!string.IsNullOrEmpty(sName) && !map.ContainsKey(sName))
+                        map[sName] = m;
+                }
+                catch { }
+            }
+        }
+        catch { }
+        return map;
+    }
+
+    private static bool IsMaterialHealthy(Material m)
+    {
+        try
+        {
+            if (m == null) return false;
+            Shader s = m.shader;
+            if (s == null || !s.isSupported) return false;
+            string n = s.name;
+            return !string.IsNullOrEmpty(n) && !n.Contains("InternalErrorShader", StringComparison.OrdinalIgnoreCase);
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private static bool IsLitShader(Shader s)
+    {
+        if (s == null) return false;
+        string lower = (s.name ?? string.Empty).ToLowerInvariant();
+        return (lower.Contains("lit") && !lower.Contains("unlit")) || lower.Contains("decal") || lower.Contains("mas");
+    }
+
+    private static bool IsBannedShader(string shaderName)
+    {
+        string lower = (shaderName ?? string.Empty).ToLowerInvariant();
+        for (int i = 0; i < BannedShaderTokens.Length; i++)
+        {
+            if (lower.Contains(BannedShaderTokens[i]))
+                return true;
+        }
+        return false;
+    }
+
+    private static bool IsMainTexName(string lower)
+    {
+        return lower == "_basemap"
+            || lower == "_maintex"
+            || lower == "_albedo"
+            || lower == "_albedomap"
+            || lower == "_basecolormap"
+            || lower == "_decaltex"
+            || lower == "_decalmap"
+            || lower == "_basetex";
+    }
+
+    private static void SetFloatSafe(Material mat, string prop, float val)
+    {
+        if (mat.HasProperty(prop))
+            mat.SetFloat(prop, val);
+    }
+
+    private static Shader FindFallbackAlphaShader()
+    {
+        string[] candidates =
+        {
+            "Universal Render Pipeline/Particles/Unlit",
+            "Particles/Standard Unlit",
+            "Sprites/Default",
+            "Unlit/Transparent",
+            "Standard"
+        };
+        for (int i = 0; i < candidates.Length; i++)
+        {
+            Shader s = Shader.Find(candidates[i]);
+            if (s != null) return s;
+        }
+        return null;
+    }
+
+    // -------------------------------------------------------------------------
+    // High-detail procedural fallbacks (harmonic splashes + meniscus rim shading)
+    // -------------------------------------------------------------------------
+
+    private static Texture2D BuildProceduralCellTexture(int cellIndex, int size)
+    {
+        var buf = new Color32[size * size];
+        PaintProceduralCellIntoAtlas(buf, size, size, 0, 0, cellIndex);
+        var tex = new Texture2D(size, size, TextureFormat.RGBA32, true)
+        {
+            name = $"RPR_ProcCell_{cellIndex}",
+            filterMode = FilterMode.Bilinear,
+            wrapMode = TextureWrapMode.Clamp,
+            anisoLevel = 4,
+            hideFlags = HideFlags.DontUnloadUnusedAsset
+        };
+        var upload = new Il2CppStructArray<Color32>(buf.Length);
+        for (int i = 0; i < buf.Length; i++) upload[i] = buf[i];
+        tex.SetPixels32(upload);
+        tex.Apply(true, true);
+        return tex;
+    }
+
+    private static void PaintProceduralCellIntoAtlas(Color32[] buf, int atlasSize, int cellSize, int ox, int oy, int cellIndex)
+    {
+        switch (cellIndex & 3)
+        {
+            case 0: DrawImpactBurstCell(buf, atlasSize, cellSize, ox, oy, 1337); break;
+            case 1: DrawBloodPoolCell(buf, atlasSize, cellSize, ox, oy, 4201); break;
+            case 2: DrawSprayFanCell(buf, atlasSize, cellSize, ox, oy, 7919); break;
+            default: DrawDripStreakCell(buf, atlasSize, cellSize, ox, oy, 9157); break;
+        }
+    }
+
+    private static void DrawImpactBurstCell(Color32[] buf, int atlasSize, int cellSize, int ox, int oy, int seed)
     {
         float half = (cellSize - 1) * 0.5f;
         float invHalf = 1f / half;
@@ -357,30 +841,40 @@ public static class ProceduralBloodAssets
         {
             spikeAngle[i] = (i / (float)spikeCount) * twoPi + (NextFloat01(ref s) - 0.5f) * 0.34f;
             spikeLen[i] = 0.28f + NextFloat01(ref s) * 0.52f;
-            float w = (0.045f + NextFloat01(ref s) * 0.095f) * 2.2f;
-            spikeInvW[i] = 1f / w;
+            spikeInvW[i] = 1f / ((0.045f + NextFloat01(ref s) * 0.095f) * 2.1f);
+        }
+
+        const int satCount = 16;
+        float[] satX = new float[satCount];
+        float[] satY = new float[satCount];
+        float[] satR = new float[satCount];
+        for (int i = 0; i < satCount; i++)
+        {
+            float a = NextFloat01(ref s) * twoPi;
+            float d = 0.44f + NextFloat01(ref s) * 0.44f;
+            satX[i] = MathF.Cos(a) * d;
+            satY[i] = MathF.Sin(a) * d;
+            satR[i] = 0.016f + NextFloat01(ref s) * 0.036f;
         }
 
         for (int y = 0; y < cellSize; y++)
         {
             float ny = (y - half) * invHalf;
             int rowBase = (oy + y) * atlasSize + ox;
-            float fadeY = Clamp01((0.97f - Abs(ny)) * 20f);
+            float fadeY = Clamp01((0.96f - Abs(ny)) * 22f);
+
             for (int x = 0; x < cellSize; x++)
             {
                 float nx = (x - half) * invHalf;
-                if (nx * nx + ny * ny > 0.94f)
-                    continue;
-
                 float n1 = Fbm2(nx * 4.2f, ny * 4.2f, seed + 11);
                 float n2 = Fbm2(nx * 8.1f + 3.7f, ny * 8.1f - 1.9f, seed + 53);
 
-                float wx = nx + (n1 - 0.5f) * 0.14f;
-                float wy = ny + (n2 - 0.5f) * 0.14f;
-                float r = System.MathF.Sqrt(wx * wx + wy * wy);
-                float angle = System.MathF.Atan2(wy, wx);
+                float wx = nx + (n1 - 0.5f) * 0.12f;
+                float wy = ny + (n2 - 0.5f) * 0.12f;
+                float r = MathF.Sqrt(wx * wx + wy * wy);
+                float angle = MathF.Atan2(wy, wx);
 
-                float coreRadius = 0.25f + n1 * 0.16f;
+                float coreRadius = 0.26f + n1 * 0.15f;
                 for (int i = 0; i < spikeCount; i++)
                 {
                     float da = Abs(angle - spikeAngle[i]);
@@ -394,32 +888,37 @@ public static class ProceduralBloodAssets
                     }
                 }
 
-                float alpha = Clamp01((coreRadius - r) * 18f);
+                float alpha = Clamp01((coreRadius - r) * 22f);
+                for (int i = 0; i < satCount; i++)
+                {
+                    float dx = nx - satX[i];
+                    float dy = ny - satY[i];
+                    float dist = MathF.Sqrt(dx * dx + dy * dy);
+                    float dotA = Clamp01((satR[i] - dist) * 42f);
+                    if (dotA > alpha) alpha = dotA;
+                }
+
                 if (alpha <= 0.004f)
                     continue;
 
-                float edgeSoft = Clamp01((0.97f - Abs(nx)) * 20f) * fadeY;
+                float edgeSoft = Clamp01((0.96f - Abs(nx)) * 22f) * fadeY;
                 float thickness = Clamp01(1f - r / (coreRadius > 0.08f ? coreRadius : 0.08f));
-                float lum = 0.95f - 0.45f * (thickness * 0.72f + n2 * 0.28f);
+                // Meniscus dark rim + darker pooled interior + lively outer rim sheen
+                float rimBand = Smooth(0.11f, 0f, Abs(coreRadius - r)) * alpha;
+                float lum = (0.98f - 0.42f * MathF.Sqrt(thickness)) * (1f - 0.16f * rimBand);
                 buf[rowBase + x] = ToBloodPixel(lum, alpha * edgeSoft);
             }
         }
     }
 
-    private static void DrawBloodPoolCell(
-        Color32[] buf,
-        int atlasSize,
-        int cellSize,
-        int ox,
-        int oy,
-        int seed)
+    private static void DrawBloodPoolCell(Color32[] buf, int atlasSize, int cellSize, int ox, int oy, int seed)
     {
         float half = (cellSize - 1) * 0.5f;
         float invHalf = 1f / half;
         int s = seed;
         const float twoPi = 6.2831853f;
 
-        const int lobeCount = 4;
+        const int lobeCount = 5;
         float[] lx = new float[lobeCount];
         float[] ly = new float[lobeCount];
         float[] lr = new float[lobeCount];
@@ -427,8 +926,8 @@ public static class ProceduralBloodAssets
         {
             float a = (i / (float)lobeCount) * twoPi + NextFloat01(ref s) * 1.1f;
             float d = 0.16f + NextFloat01(ref s) * 0.22f;
-            lx[i] = System.MathF.Cos(a) * d;
-            ly[i] = System.MathF.Sin(a) * d;
+            lx[i] = MathF.Cos(a) * d;
+            ly[i] = MathF.Sin(a) * d;
             lr[i] = 0.28f + NextFloat01(ref s) * 0.16f;
         }
 
@@ -436,48 +935,44 @@ public static class ProceduralBloodAssets
         {
             float ny = (y - half) * invHalf;
             int rowBase = (oy + y) * atlasSize + ox;
-            float fadeY = Clamp01((0.97f - Abs(ny)) * 20f);
+            float fadeY = Clamp01((0.96f - Abs(ny)) * 22f);
+
             for (int x = 0; x < cellSize; x++)
             {
                 float nx = (x - half) * invHalf;
-                if (nx * nx + ny * ny > 1.1f)
+                if (nx * nx + ny * ny > 1.12f)
                     continue;
 
                 float n1 = Fbm2(nx * 3.1f + 3.4f, ny * 3.1f, seed + 5);
                 float n2 = Fbm2(nx * 6.0f - 2.1f, ny * 6.0f + 4.3f, seed + 41);
 
-                float px = nx + (n1 - 0.5f) * 0.22f;
+                float px = nx + (n1 - 0.5f) * 0.20f;
                 float py = ny + (n2 - 0.5f) * 0.18f;
 
-                float sdf = System.MathF.Sqrt(px * px + py * py) - 0.50f;
+                float sdf = MathF.Sqrt(px * px + py * py) - 0.52f;
                 for (int i = 0; i < lobeCount; i++)
                 {
                     float dx = px - lx[i];
                     float dy = py - ly[i];
-                    float di = System.MathF.Sqrt(dx * dx + dy * dy) - lr[i];
+                    float di = MathF.Sqrt(dx * dx + dy * dy) - lr[i];
                     sdf = SmoothMin(sdf, di, 0.16f);
                 }
 
                 sdf += (n2 - 0.5f) * 0.08f;
-                float alpha = Clamp01((-sdf) * 28f);
+                float alpha = Clamp01((-sdf) * 30f);
                 if (alpha <= 0.004f)
                     continue;
 
-                float depth = Clamp01((-sdf) * 2.6f);
-                float lum = 0.92f - 0.45f * depth;
-                float edgeSoft = Clamp01((0.97f - Abs(nx)) * 20f) * fadeY;
+                float depth = Clamp01((-sdf) * 2.5f);
+                float rimSpec = Smooth(0.055f, 0f, Abs(sdf)) * 0.18f;
+                float lum = 0.94f - 0.44f * MathF.Pow(depth, 0.65f) + rimSpec;
+                float edgeSoft = Clamp01((0.96f - Abs(nx)) * 22f) * fadeY;
                 buf[rowBase + x] = ToBloodPixel(lum, alpha * edgeSoft);
             }
         }
     }
 
-    private static void DrawSprayFanCell(
-        Color32[] buf,
-        int atlasSize,
-        int cellSize,
-        int ox,
-        int oy,
-        int seed)
+    private static void DrawSprayFanCell(Color32[] buf, int atlasSize, int cellSize, int ox, int oy, int seed)
     {
         float half = (cellSize - 1) * 0.5f;
         float invHalf = 1f / half;
@@ -485,7 +980,7 @@ public static class ProceduralBloodAssets
         const float twoPi = 6.2831853f;
         const float halfPi = 1.5707963f;
 
-        const int tailCount = 10;
+        const int tailCount = 12;
         float[] tAngle = new float[tailCount];
         float[] tLen = new float[tailCount];
         float[] tInvW = new float[tailCount];
@@ -493,8 +988,8 @@ public static class ProceduralBloodAssets
         {
             float spread = (i / (float)(tailCount - 1) - 0.5f) * 1.35f + (NextFloat01(ref s) - 0.5f) * 0.16f;
             tAngle[i] = halfPi + spread;
-            tLen[i] = 0.72f + NextFloat01(ref s) * 0.72f;
-            tInvW[i] = 1f / ((0.042f + NextFloat01(ref s) * 0.068f) * 1.9f);
+            tLen[i] = 0.72f + NextFloat01(ref s) * 0.74f;
+            tInvW[i] = 1f / ((0.038f + NextFloat01(ref s) * 0.064f) * 1.9f);
         }
 
         for (int y = 0; y < cellSize; y++)
@@ -505,7 +1000,8 @@ public static class ProceduralBloodAssets
                 continue;
 
             int rowBase = (oy + y) * atlasSize + ox;
-            float fadeY = Clamp01((0.97f - Abs(ny)) * 20f);
+            float fadeY = Clamp01((0.96f - Abs(ny)) * 22f);
+
             for (int x = 0; x < cellSize; x++)
             {
                 float nx = (x - half) * invHalf;
@@ -513,8 +1009,8 @@ public static class ProceduralBloodAssets
                 float px = nx + (streaks - 0.5f) * 0.12f;
                 float py = oyLocal + (streaks - 0.5f) * 0.08f;
 
-                float dist = System.MathF.Sqrt(px * px + py * py);
-                float angle = System.MathF.Atan2(py, px);
+                float dist = MathF.Sqrt(px * px + py * py);
+                float angle = MathF.Atan2(py, px);
 
                 float maxReach = 0.24f + streaks * 0.18f;
                 for (int i = 0; i < tailCount; i++)
@@ -530,25 +1026,19 @@ public static class ProceduralBloodAssets
                     }
                 }
 
-                float alpha = Clamp01((maxReach - dist) * 16f);
+                float alpha = Clamp01((maxReach - dist) * 18f);
                 if (alpha <= 0.004f)
                     continue;
 
                 float depth = Clamp01(1f - dist / (maxReach > 0.12f ? maxReach : 0.12f));
-                float lum = 0.96f - 0.45f * depth;
-                float edgeSoft = Clamp01((0.97f - Abs(nx)) * 20f) * fadeY;
+                float lum = 0.98f - 0.44f * depth;
+                float edgeSoft = Clamp01((0.96f - Abs(nx)) * 22f) * fadeY;
                 buf[rowBase + x] = ToBloodPixel(lum, alpha * edgeSoft);
             }
         }
     }
 
-    private static void DrawDripStreakCell(
-        Color32[] buf,
-        int atlasSize,
-        int cellSize,
-        int ox,
-        int oy,
-        int seed)
+    private static void DrawDripStreakCell(Color32[] buf, int atlasSize, int cellSize, int ox, int oy, int seed)
     {
         float half = (cellSize - 1) * 0.5f;
         float invHalf = 1f / half;
@@ -556,7 +1046,7 @@ public static class ProceduralBloodAssets
         for (int y = 0; y < cellSize; y++)
         {
             float v = y / (float)(cellSize - 1);
-            float sway = System.MathF.Sin(v * 9.738937f + 0.6f) * 0.08f
+            float sway = MathF.Sin(v * 9.738937f + 0.6f) * 0.08f
                        + (Fbm2(v * 3.8f, 1.3f, seed + 19) - 0.5f) * 0.14f;
 
             float baseWidth = 0.16f - 0.06f * v;
@@ -564,7 +1054,7 @@ public static class ProceduralBloodAssets
             {
                 float beadY = (v - 0.10f) / 0.11f;
                 float inside = 1f - beadY * beadY;
-                float bulb = inside > 0f ? System.MathF.Sqrt(inside) : 0f;
+                float bulb = inside > 0f ? MathF.Sqrt(inside) : 0f;
                 baseWidth = 0.06f + 0.26f * bulb;
             }
 
@@ -575,11 +1065,14 @@ public static class ProceduralBloodAssets
             for (int x = 0; x < cellSize; x++)
             {
                 float nx = (x - half) * invHalf;
-                float alpha = Clamp01((baseWidth - Abs(nx - sway)) * 30f) * topFade * bottomFade;
+                float dist = Abs(nx - sway);
+                float alpha = Clamp01((baseWidth - dist) * 32f) * topFade * bottomFade;
                 if (alpha <= 0.004f)
                     continue;
 
-                buf[rowBase + x] = ToBloodPixel(0.68f, alpha);
+                float edgeFrac = Clamp01(1f - dist / (baseWidth > 0.02f ? baseWidth : 0.02f));
+                float lum = 0.96f - 0.30f * edgeFrac;
+                buf[rowBase + x] = ToBloodPixel(lum, alpha);
             }
         }
     }
@@ -597,28 +1090,31 @@ public static class ProceduralBloodAssets
             for (int x = 0; x < size; x++)
             {
                 float nx = (x - half) * invHalf;
-                float wobble = (Fbm2(nx * 3.5f + 1.2f, ny * 3.5f + 2.7f, 307) - 0.5f) * 0.12f;
-                float r = System.MathF.Sqrt(nx * nx * 0.92f + ny * ny * 1.18f) + wobble;
-
-                float alpha = Clamp01((0.88f - r) * 9.5f);
+                float r = MathF.Sqrt(nx * nx + ny * ny);
+                float alpha = 1f - Smooth(0.58f, 1.0f, r);
                 if (alpha <= 0.004f)
                     continue;
 
-                float core = Clamp01(1f - r / 0.88f);
-                float lum = 1.0f - 0.36f * core * core * 0.65f;
+                // Crisp glossy meniscus highlight on upper-left quadrant
+                float dx = nx + 0.30f;
+                float dy = ny - 0.35f;
+                float sheen = Clamp01(1f - MathF.Sqrt(dx * dx + dy * dy) * 2.2f);
+                float lum = MathF.Min(1f, 0.72f + 0.28f * sheen);
                 buf[rowBase + x] = ToBloodPixel(lum, alpha);
             }
         }
 
-        var tex = new Texture2D(size, size, TextureFormat.RGBA32, false)
+        var tex = new Texture2D(size, size, TextureFormat.RGBA32, true)
         {
             name = "RPR_BloodDrop",
             filterMode = FilterMode.Bilinear,
-            wrapMode = TextureWrapMode.Clamp
+            wrapMode = TextureWrapMode.Clamp,
+            hideFlags = HideFlags.DontUnloadUnusedAsset
         };
-        Il2CppStructArray<Color32> upload = buf;
+        var upload = new Il2CppStructArray<Color32>(buf.Length);
+        for (int i = 0; i < buf.Length; i++) upload[i] = buf[i];
         tex.SetPixels32(upload);
-        tex.Apply(false, false);
+        tex.Apply(true, true);
         return tex;
     }
 
@@ -627,9 +1123,16 @@ public static class ProceduralBloodAssets
         float cl = Clamp01(lum);
         return new Color32(
             ToByte(cl),
-            ToByte(cl * 0.90f),
-            ToByte(cl * 0.90f),
+            ToByte(cl * 0.94f),
+            ToByte(cl * 0.94f),
             ToByte(alpha));
+    }
+
+    private static float Bilerp(float c00, float c10, float c01, float c11, float fx, float fy)
+    {
+        float a = c00 + (c10 - c00) * fx;
+        float b = c01 + (c11 - c01) * fx;
+        return a + (b - a) * fy;
     }
 
     private static byte ToByte(float v)
@@ -642,6 +1145,12 @@ public static class ProceduralBloodAssets
     private static float Clamp01(float v) => v < 0f ? 0f : (v > 1f ? 1f : v);
 
     private static float Abs(float v) => v < 0f ? -v : v;
+
+    private static float Smooth(float e0, float e1, float x)
+    {
+        float t = Clamp01((x - e0) / (e1 - e0));
+        return t * t * (3f - 2f * t);
+    }
 
     private static float SmoothMin(float a, float b, float k)
     {

@@ -57,6 +57,16 @@ public static class ModConfig
     public static MelonPreferences_Entry<bool> PrefRagdollMoveControl { get; private set; }
     public static MelonPreferences_Entry<bool> PrefImprovedRagdollPhysics { get; private set; }
 
+    // NPC Euphoria & Optimized Blood prefs
+    public static MelonPreferences_Entry<bool> PrefNpcEuphoriaEnabled { get; private set; }
+    public static MelonPreferences_Entry<bool> PrefNpcEuphoriaStumble { get; private set; }
+    public static MelonPreferences_Entry<bool> PrefNpcEuphoriaFlinch { get; private set; }
+    public static MelonPreferences_Entry<bool> PrefNpcEuphoriaCatchFall { get; private set; }
+    public static MelonPreferences_Entry<bool> PrefNpcEuphoriaWrithe { get; private set; }
+    public static MelonPreferences_Entry<bool> PrefNpcEuphoriaShock { get; private set; }
+    public static MelonPreferences_Entry<bool> PrefNpcBloodEnabled { get; private set; }
+    public static MelonPreferences_Entry<bool> PrefHideVanillaBlood { get; private set; }
+
     // Fast cached runtime values (avoids dictionary lookups per frame)
     public static bool IsEnabled { get; private set; } = true;
     public static RagdollBinding Binding { get; private set; } = RagdollBinding.THUMBSTICK_PRESS;
@@ -97,6 +107,15 @@ public static class ModConfig
     public static bool RagdollMoveControl { get; private set; } = true;
     public static bool ImprovedRagdollPhysics { get; private set; } = true;
 
+    public static bool NpcEuphoriaEnabled { get; private set; } = true;
+    public static bool NpcEuphoriaStumble { get; private set; } = true;
+    public static bool NpcEuphoriaFlinch { get; private set; } = true;
+    public static bool NpcEuphoriaCatchFall { get; private set; } = true;
+    public static bool NpcEuphoriaWrithe { get; private set; } = true;
+    public static bool NpcEuphoriaShock { get; private set; } = true;
+    public static bool NpcBloodEnabled { get; private set; } = true;
+    public static bool HideVanillaBlood { get; private set; }
+
     // BoneMenu handles for sync on PreferencesLoaded
     private static BoolElement _enabledEl;
     private static EnumElement _bindingEl;
@@ -132,6 +151,14 @@ public static class ModConfig
     private static BoolElement _reloadAssistEl;
     private static BoolElement _ragdollMoveEl;
     private static BoolElement _improvedRagdollEl;
+    private static BoolElement _npcEuphoriaEl;
+    private static BoolElement _npcStumbleEl;
+    private static BoolElement _npcFlinchEl;
+    private static BoolElement _npcCatchFallEl;
+    private static BoolElement _npcWritheEl;
+    private static BoolElement _npcShockEl;
+    private static BoolElement _npcBloodEl;
+    private static BoolElement _hideVanillaBloodEl;
 
     public static void SetupPreferences()
     {
@@ -176,6 +203,15 @@ public static class ModConfig
         PrefRagdollMoveControl = Category.CreateEntry("RagdollMoveControl", true);
         PrefImprovedRagdollPhysics = Category.CreateEntry("ImprovedRagdollPhysics", true);
 
+        PrefNpcEuphoriaEnabled = Category.CreateEntry("NpcEuphoriaEnabled", true);
+        PrefNpcEuphoriaStumble = Category.CreateEntry("NpcEuphoriaStumble", true);
+        PrefNpcEuphoriaFlinch = Category.CreateEntry("NpcEuphoriaFlinch", true);
+        PrefNpcEuphoriaCatchFall = Category.CreateEntry("NpcEuphoriaCatchFall", true);
+        PrefNpcEuphoriaWrithe = Category.CreateEntry("NpcEuphoriaWrithe", true);
+        PrefNpcEuphoriaShock = Category.CreateEntry("NpcEuphoriaShock", true);
+        PrefNpcBloodEnabled = Category.CreateEntry("NpcBloodEnabled", true);
+        PrefHideVanillaBlood = Category.CreateEntry("HideVanillaBlood", false);
+
         SyncFromPreferences();
         _setupComplete = true;
     }
@@ -204,6 +240,15 @@ public static class ModConfig
         _euphoriaShockEl = euphoriaPage.CreateBool("Shock / Taser Spasm", new Color(0.45f, 0.85f, 1f), EuphoriaShock, v => Save(PrefEuphoriaShock, v, x => EuphoriaShock = x));
         euphoriaPage.CreateFunction("Test Shock Spasm", new Color(0.4f, 0.9f, 1f), RagdollPlayerMod.TriggerTestShock);
 
+        Page npcPage = root.CreatePage("NPC Euphoria", new Color(1.0f, 0.65f, 0.25f));
+        _npcEuphoriaEl = npcPage.CreateBool("NPC Euphoria Enabled", Color.yellow, NpcEuphoriaEnabled, v => Save(PrefNpcEuphoriaEnabled, v, x => NpcEuphoriaEnabled = x));
+        _npcStumbleEl = npcPage.CreateBool("NPC Balance & Stumble", Color.green, NpcEuphoriaStumble, v => Save(PrefNpcEuphoriaStumble, v, x => NpcEuphoriaStumble = x));
+        _npcFlinchEl = npcPage.CreateBool("NPC Hit Flinch & Clutch", Color.white, NpcEuphoriaFlinch, v => Save(PrefNpcEuphoriaFlinch, v, x => NpcEuphoriaFlinch = x));
+        _npcCatchFallEl = npcPage.CreateBool("NPC Catch Fall & Brace", Color.cyan, NpcEuphoriaCatchFall, v => Save(PrefNpcEuphoriaCatchFall, v, x => NpcEuphoriaCatchFall = x));
+        _npcWritheEl = npcPage.CreateBool("NPC Downed Body Writhe", new Color(1f, 0.55f, 0.35f), NpcEuphoriaWrithe, v => Save(PrefNpcEuphoriaWrithe, v, x => NpcEuphoriaWrithe = x));
+        _npcShockEl = npcPage.CreateBool("NPC Shock Spasm", new Color(0.45f, 0.85f, 1f), NpcEuphoriaShock, v => Save(PrefNpcEuphoriaShock, v, x => NpcEuphoriaShock = x));
+        _npcBloodEl = npcPage.CreateBool("NPC Optimized Blood", Color.red, NpcBloodEnabled, v => Save(PrefNpcBloodEnabled, v, x => NpcBloodEnabled = x));
+
         Page stumblePage = root.CreatePage("Stumble & Injuries", new Color(1f, 0.55f, 0.2f));
         _stumbleEl = stumblePage.CreateBool("Procedural IK Stumble", Color.yellow, RealisticStumble, v => Save(PrefRealisticStumble, v, x => RealisticStumble = x));
         _stumbleDurEl = stumblePage.CreateFloat("Stumble Time (s)", Color.white, StumbleDuration, 0.25f, 0.5f, 4.0f, v => Save(PrefStumbleDuration, v, x => StumbleDuration = x));
@@ -220,6 +265,7 @@ public static class ModConfig
         _dripsEl = bloodPage.CreateBool("Dripping Wounds", new Color(0.9f, 0.35f, 0.3f), BloodDrips, v => Save(PrefBloodDrips, v, x => BloodDrips = x));
         _wallRunsEl = bloodPage.CreateBool("Wall Drip Runs", new Color(0.8f, 0.22f, 0.22f), WallDripRuns, v => Save(PrefWallDripRuns, v, x => WallDripRuns = x));
         _dragTrailsEl = bloodPage.CreateBool("Blood Drag Trails", new Color(0.75f, 0.14f, 0.14f), BloodDragTrails, v => Save(PrefBloodDragTrails, v, x => BloodDragTrails = x));
+        _hideVanillaBloodEl = bloodPage.CreateBool("Hide Stock BONELAB Blood", Color.white, HideVanillaBlood, v => Save(PrefHideVanillaBlood, v, x => HideVanillaBlood = x));
         bloodPage.CreateFunction("Clear Blood Pools", Color.yellow, BloodSystem.ClearAll);
 
         Page traumaPage = root.CreatePage("Trauma & VR FX", new Color(0.95f, 0.25f, 0.45f));
@@ -273,6 +319,14 @@ public static class ModConfig
         if (_reloadAssistEl != null) _reloadAssistEl.Value = RagdollReloadAssist;
         if (_ragdollMoveEl != null) _ragdollMoveEl.Value = RagdollMoveControl;
         if (_improvedRagdollEl != null) _improvedRagdollEl.Value = ImprovedRagdollPhysics;
+        if (_npcEuphoriaEl != null) _npcEuphoriaEl.Value = NpcEuphoriaEnabled;
+        if (_npcStumbleEl != null) _npcStumbleEl.Value = NpcEuphoriaStumble;
+        if (_npcFlinchEl != null) _npcFlinchEl.Value = NpcEuphoriaFlinch;
+        if (_npcCatchFallEl != null) _npcCatchFallEl.Value = NpcEuphoriaCatchFall;
+        if (_npcWritheEl != null) _npcWritheEl.Value = NpcEuphoriaWrithe;
+        if (_npcShockEl != null) _npcShockEl.Value = NpcEuphoriaShock;
+        if (_npcBloodEl != null) _npcBloodEl.Value = NpcBloodEnabled;
+        if (_hideVanillaBloodEl != null) _hideVanillaBloodEl.Value = HideVanillaBlood;
     }
 
     private static void SyncFromPreferences()
@@ -315,6 +369,15 @@ public static class ModConfig
         RagdollReloadAssist = PrefRagdollReloadAssist.Value;
         RagdollMoveControl = PrefRagdollMoveControl.Value;
         ImprovedRagdollPhysics = PrefImprovedRagdollPhysics.Value;
+
+        NpcEuphoriaEnabled = PrefNpcEuphoriaEnabled.Value;
+        NpcEuphoriaStumble = PrefNpcEuphoriaStumble.Value;
+        NpcEuphoriaFlinch = PrefNpcEuphoriaFlinch.Value;
+        NpcEuphoriaCatchFall = PrefNpcEuphoriaCatchFall.Value;
+        NpcEuphoriaWrithe = PrefNpcEuphoriaWrithe.Value;
+        NpcEuphoriaShock = PrefNpcEuphoriaShock.Value;
+        NpcBloodEnabled = PrefNpcBloodEnabled.Value;
+        HideVanillaBlood = PrefHideVanillaBlood.Value;
     }
 
     private static void Save<T>(MelonPreferences_Entry<T> entry, T value, Action<T> setter)
